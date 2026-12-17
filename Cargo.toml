@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.75"
 license = "Apache-2.0"
 description = "Server-side Rust client for sending consent-gated events to Bivrotha."
-repository = "https://github.com/bivrotha/bivrotha-rust"
+repository = "https://github.com/bivrotha-dev/bivrotha-rust"
 homepage = "https://bivrotha.com/docs"
 readme = "README.md"
 
