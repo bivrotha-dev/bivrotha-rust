@@ -382,7 +382,9 @@ impl Client {
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
-    /// `req` is the JSON body: `{"subject","slot","catalog","limit","purpose"}`.
+    /// `req` is the one recommend body (docs/recommendations.md): `subject`, `slot`, `catalog`,
+    /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
+    /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
         Ok(self.send("POST", "/v1/recommend", Some(req), "")?.unwrap_or(Value::Null))
     }
