@@ -30,8 +30,8 @@ c.track(&Event {
     purpose: String::new(), // empty = "analytics"
 })?;
 let f = c.features("u1", &["intent"], "personalization")?;
-// recommend takes any JSON body, so the edge's shape works today:
-let r = c.recommend(&json!({"subjectId": "u1", "purpose": "PURPOSE_RECOMMENDATIONS", "limit": 5}))?;
+// the one recommend body (docs/recommendations.md)
+let r = c.recommend(&json!({"subject": "u1", "slot": "home", "limit": 5}))?;
 # Ok::<(), bivrotha::Error>(())
 ```
 
@@ -45,8 +45,11 @@ let r = c.recommend(&json!({"subjectId": "u1", "purpose": "PURPOSE_RECOMMENDATIO
 | `batch(&[Event])` | Number sent |
 | `identify(&Subject, Option<&Contact>, &Props, purpose)` | Links ids, tokenises contacts |
 | `features(subject, patterns, purpose)` | Profile features |
-| `recommend(&Value)` | Posts the body as given; use the edge shape |
+| `recommend(&Value)` | Posts the one recommend body as given (`subject`, `slot`, `catalog`, `strategy`, `filters`, ...) |
 | `normalize_contact`, `uuid_v7` | Helpers |
+
+Errors: `Error::Http { status, body }` for API failures; `code()`, `message()`, `fields()`,
+`request_id()`, `docs()` and `retryable()` read the API error shape. 429 and 5xx are retried first.
 
 ## Compatibility and support
 

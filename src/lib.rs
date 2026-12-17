@@ -94,6 +94,65 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// Accessors over the API error shape `{error, message, fields:[{path, rule}], requestId, docs}`
+/// carried in [`Error::Http`]'s body. They return `None` for transport and config errors.
+impl Error {
+    fn api(&self) -> Option<(u16, Value)> {
+        match self {
+            Error::Http { status, body } => {
+                Some((*status, serde_json::from_str(body).unwrap_or(Value::Null)))
+            }
+            _ => None,
+        }
+    }
+
+    fn api_str(&self, key: &str) -> Option<String> {
+        let (_, j) = self.api()?;
+        j.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
+    /// The API error code (`invalid_request`, ...), or `http_<status>` when the body has none.
+    pub fn code(&self) -> Option<String> {
+        let (status, _) = self.api()?;
+        Some(self.api_str("error").or_else(|| self.api_str("code")).unwrap_or_else(|| format!("http_{status}")))
+    }
+
+    /// The API message, else the first 500 bytes of the body.
+    pub fn message(&self) -> Option<String> {
+        if let Some(m) = self.api_str("message") {
+            return Some(m);
+        }
+        match self {
+            Error::Http { body, .. } if !body.is_empty() => {
+                Some(body.chars().take(500).collect())
+            }
+            _ => self.code(),
+        }
+    }
+
+    /// Invalid fields as `(path, rule)`.
+    pub fn fields(&self) -> Vec<(String, String)> {
+        let Some((_, j)) = self.api() else { return vec![] };
+        j.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(|f| {
+            let path = f.get("path")?.as_str()?.to_string();
+            Some((path, f.get("rule").and_then(Value::as_str).unwrap_or("").to_string()))
+        }).collect()
+    }
+
+    pub fn request_id(&self) -> Option<String> {
+        self.api_str("requestId")
+    }
+
+    pub fn docs(&self) -> Option<String> {
+        self.api_str("docs")
+    }
+
+    /// True for 408, 429 and 5xx.
+    pub fn retryable(&self) -> bool {
+        matches!(self, Error::Http { status, .. } if *status == 408 || *status == 429 || *status >= 500)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Client {
