@@ -1,16 +1,27 @@
 # Bivrotha Rust SDK
 
-Server-side Rust client for sending consent-gated events to Bivrotha.
+Server-side Rust client for Bivrotha: consent-gated events, identify with contact tokenisation, and profile reads. Blocking HTTP.
+
+## Install
+
+Not on crates.io yet:
 
 ```sh
-cargo add bivrotha
+cargo add bivrotha --git https://github.com/bivrotha-dev/bivrotha-rust
 ```
+
+## Usage
 
 ```rust,no_run
 use bivrotha::{Client, Event, Options, Subject};
 use serde_json::json;
 
-let c = Client::new(Options { base_url: "https://edge.example.com".into(), api_key: "sk_...".into(), ..Default::default() })?;
+let c = Client::new(Options {
+    base_url: "https://edge.bivrotha.com".into(),
+    api_key: std::env::var("BV_SECRET").unwrap(),
+    property_id: std::env::var("BV_PROPERTY").unwrap(),
+    ..Default::default()
+})?;
 c.set_consent(&["analytics"]); // nothing is sent until consent is set
 c.track(&Event {
     name: "purchase".into(),
@@ -18,12 +29,24 @@ c.track(&Event {
     subject: Subject { account_id: "u1".into(), ..Default::default() },
     purpose: String::new(), // empty = "analytics"
 })?;
+let f = c.features("u1", &["intent"], "personalization")?;
+// recommend takes any JSON body, so the edge's shape works today:
+let r = c.recommend(&json!({"subjectId": "u1", "purpose": "PURPOSE_RECOMMENDATIONS", "limit": 5}))?;
 # Ok::<(), bivrotha::Error>(())
 ```
 
-Auth: `api_key` alone is a bearer API key; `client_id` + `client_secret` use OAuth client credentials; `property_id` + `api_key` sends a property secret as `X-Bivrotha-*` headers.
+## API
 
-Docs: https://bivrotha.com/docs
+| Method | Does |
+|---|---|
+| `Client::new(Options)` | `base_url`, `api_key`, `property_id`, `client_id`/`client_secret` |
+| `set_consent(&[&str])` | Granted purposes |
+| `track(&Event)` | `Ok(true)` if sent |
+| `batch(&[Event])` | Number sent |
+| `identify(&Subject, Option<&Contact>, &Props, purpose)` | Links ids, tokenises contacts |
+| `features(subject, patterns, purpose)` | Profile features |
+| `recommend(&Value)` | Posts the body as given; use the edge shape |
+| `normalize_contact`, `uuid_v7` | Helpers |
 
 ## Compatibility and support
 
