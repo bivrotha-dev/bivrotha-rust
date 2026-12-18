@@ -588,6 +588,12 @@ impl Client {
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
+    /// Who or what set each preference value (stated, inferred or network), newest first.
+    pub fn preference_history(&self, subject: &str, limit: u32) -> Result<Value> {
+        let path = format!("/v1/profiles/{}/preferences/history?limit={}", pct(subject), limit);
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
     /// `req` is the one recommend body (docs/recommendations.md): `subject`, `slot`, `catalog`,
     /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
