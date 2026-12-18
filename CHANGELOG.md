@@ -6,6 +6,9 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- `profile` (include, keys, explain), `get/set/clear_preferences`, `alias` (merge result),
+  `event_fate`, `recent_events`, `changes` and `change_stream` (SSE, `names = legacy`).
+- `features` sends `keys=`; routes come from the generated `routes` module.
 - Local flag evaluation (`flag`, `flag_decision`, `refresh_flags`, `flags` module; ruleset v2, ETag re-reads), `revoke`, an offline outbox (`offline_dir`, `flush_offline`).
 - `Error::code()`, `message()`, `fields()`, `request_id()`, `docs()`, `retryable()` read the API error shape.
 - README documents every method, its edge route, retries and errors; links to the SDK support matrix and stability promise.

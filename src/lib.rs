@@ -6,6 +6,7 @@
 
 pub mod flags;
 pub mod routes;
+pub mod sse;
 pub use flags::Decision;
 
 use serde_json::{json, Map, Value};
@@ -250,6 +251,18 @@ fn pct(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+fn subject_path(route: &str, subject: &str) -> String {
+    route.replace("{subject}", &pct(subject))
+}
+
+/// `k=v&...` for the present values, percent-encoded.
+fn query(kv: &[(&str, Option<&str>)]) -> String {
+    kv.iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k}={}", pct(v))))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn jitter_ms(attempt: u32) -> u64 {
@@ -584,8 +597,187 @@ impl Client {
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {
-        let path = format!("/v1/profiles/{}/features?keys={}&purpose={}", pct(subject), pct(&patterns.join(",")), pct(purpose));
+        let path = format!(
+            "{}?keys={}&purpose={}",
+            subject_path(routes::PROFILE_FEATURES, subject),
+            pct(&patterns.join(",")),
+            pct(purpose)
+        );
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// The profile document (PRO-1); an unknown subject is `{"known": false}`, not an error.
+    /// `include` and `keys` (empty = all) narrow it; `explain` adds why each value is there
+    /// (PRO-4).
+    pub fn profile(
+        &self,
+        subject: &str,
+        purpose: &str,
+        include: &[&str],
+        keys: &[&str],
+        explain: bool,
+    ) -> Result<Value> {
+        let purpose = if purpose.is_empty() { "personalization" } else { purpose };
+        let mut path =
+            format!("{}?purpose={}", subject_path(routes::PROFILE, subject), pct(purpose));
+        if !include.is_empty() {
+            path += &format!("&include={}", pct(&include.join(",")));
+        }
+        if !keys.is_empty() {
+            path += &format!("&keys={}", pct(&keys.join(",")));
+        }
+        if explain {
+            path += "&explain=1";
+        }
+        match self.send("GET", &path, None, "") {
+            Err(Error::Http { status: 404, .. }) => Ok(json!({"known": false})),
+            r => Ok(r?.unwrap_or(Value::Null)),
+        }
+    }
+
+    pub fn get_preferences(&self, subject: &str) -> Result<Value> {
+        let path = subject_path(routes::PROFILE_PREFERENCES, subject);
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Stated preferences (PREF-1); `null` as a value clears that key. Needs personalization;
+    /// `Ok(false)` without a call when it is not granted.
+    pub fn set_preferences(&self, subject: &str, values: &Value) -> Result<bool> {
+        if !self.allowed("personalization") {
+            return Ok(false);
+        }
+        let path = subject_path(routes::PROFILE_PREFERENCES, subject);
+        self.send("PUT", &path, Some(&json!({ "values": values })), &uuid_v7())?;
+        Ok(true)
+    }
+
+    pub fn clear_preferences(&self, subject: &str) -> Result<Value> {
+        let path = subject_path(routes::PROFILE_PREFERENCES, subject);
+        Ok(self.send("DELETE", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Joins an anonymous id to an account at login (ID-2) and says what happened:
+    /// `{profileId, merged, accountWasKnown, eventsMoved}`. `Ok(None)` without consent; a
+    /// shared-device clash is `Error::Http { status: 409, .. }` (identity_conflict).
+    pub fn alias(
+        &self,
+        anonymous_id: &str,
+        account_id: &str,
+        purpose: &str,
+    ) -> Result<Option<Value>> {
+        if !self.allowed(purpose) {
+            return Ok(None);
+        }
+        let body = json!({ "anonymousId": anonymous_id, "accountId": account_id });
+        self.send("POST", routes::ALIAS, Some(&body), "")
+    }
+
+    /// Did it arrive: `{event: {id, status, reason, ...}}`.
+    pub fn event_fate(&self, event_id: &str) -> Result<Value> {
+        let path = routes::EVENT_FATE.replace("{id}", &pct(event_id));
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Newest events of the property in any lane, by status and subject (P0-3).
+    pub fn recent_events(
+        &self,
+        status: Option<&str>,
+        subject: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Value> {
+        let lim = limit.map(|l| l.to_string());
+        let q = query(&[("status", status), ("subject", subject), ("limit", lim.as_deref())]);
+        let path = if q.is_empty() {
+            routes::EVENTS.to_string()
+        } else {
+            format!("{}?{q}", routes::EVENTS)
+        };
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Profile changes after `after` (PRO-10): `{changes, next}`. `names: Some("legacy")` returns
+    /// segment_* kinds.
+    pub fn changes(
+        &self,
+        after: Option<&str>,
+        subject: Option<&str>,
+        limit: Option<u32>,
+        names: Option<&str>,
+    ) -> Result<Value> {
+        let lim = limit.map(|l| l.to_string());
+        let q = query(&[
+            ("after", after),
+            ("subject", subject),
+            ("limit", lim.as_deref()),
+            ("names", names),
+        ]);
+        let path = format!("{}?{q}", routes::PROFILE_CHANGES);
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Follows the SSE change stream, calling `on_change` per change, reconnecting from the last
+    /// id with jittered backoff until `stop` returns true. A 4xx other than 429 is returned.
+    pub fn change_stream(
+        &self,
+        after: Option<&str>,
+        subject: Option<&str>,
+        names: Option<&str>,
+        stop: &dyn Fn() -> bool,
+        on_change: &mut dyn FnMut(Value),
+    ) -> Result<()> {
+        use std::io::Read;
+        let mut after = after.map(str::to_string);
+        let mut backoff = 1000u64;
+        while !stop() {
+            let q = query(&[("after", after.as_deref()), ("subject", subject), ("names", names)]);
+            let url = format!("{}{}?{q}", self.o.base_url, routes::PROFILE_CHANGES_STREAM);
+            let req = self
+                .authorize(self.agent.get(&url))?
+                .timeout(Duration::from_secs(90).max(self.o.timeout))
+                .set("accept", "text/event-stream");
+            match req.call() {
+                Err(ureq::Error::Status(status, r))
+                    if (400..500).contains(&status) && status != 429 =>
+                {
+                    return Err(Error::Http { status, body: r.into_string().unwrap_or_default() });
+                }
+                Ok(r) if r.status() == 200 => {
+                    let mut reader = r.into_reader();
+                    let mut parser = sse::Sse::default();
+                    let mut buf = [0u8; 8192];
+                    while !stop() {
+                        let n = match reader.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        for ev in parser.feed(&buf[..n]) {
+                            if ev.event != "change" {
+                                continue;
+                            }
+                            let Ok(ch) = serde_json::from_str::<Value>(&ev.data) else { continue };
+                            after = Some(if ev.id.is_empty() {
+                                let id = &ch["id"];
+                                id.as_str().map_or_else(|| id.to_string(), str::to_string)
+                            } else {
+                                ev.id
+                            });
+                            backoff = 1000;
+                            on_change(ch);
+                        }
+                    }
+                }
+                _ => {} // transport error, 429 or 5xx: reconnect below
+            }
+            if stop() {
+                break;
+            }
+            let mut r = [0u8; 8];
+            let _ = getrandom::getrandom(&mut r);
+            let wait = backoff / 2 + u64::from_le_bytes(r) % (backoff + 1);
+            (self.o.sleep)(Duration::from_millis(wait));
+            backoff = (backoff * 2).min(30_000);
+        }
+        Ok(())
     }
 
     /// Mints a visitor token (PRO-6) for the anonymous visitor this server served; their browser
@@ -601,14 +793,14 @@ impl Client {
 
     /// Who or what set each preference value (stated, inferred or network), newest first.
     pub fn preference_history(&self, subject: &str, limit: u32) -> Result<Value> {
-        let path = format!("/v1/profiles/{}/preferences/history?limit={}", pct(subject), limit);
+        let path = format!("{}?limit={limit}", subject_path(routes::PREFERENCE_HISTORY, subject));
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
     /// Account or group profile (PRO-12). `update`: `kind`, `traits`, `members`, `addMembers`,
     /// `removeMembers` (members are `{subject, role}`). Traits merge; `members` replaces the list.
     pub fn set_group(&self, group_id: &str, update: &Value) -> Result<Value> {
-        let path = format!("/v1/groups/{}", pct(group_id));
+        let path = routes::GROUP.replace("{group}", &pct(group_id));
         Ok(self.send("PUT", &path, Some(update), "")?.unwrap_or(Value::Null))
     }
 
@@ -630,7 +822,7 @@ impl Client {
         if let Some(l) = limit {
             q.push(format!("limit={l}"));
         }
-        let mut path = format!("/v1/groups/{}", pct(group_id));
+        let mut path = routes::GROUP.replace("{group}", &pct(group_id));
         if !q.is_empty() {
             path = format!("{path}?{}", q.join("&"));
         }
