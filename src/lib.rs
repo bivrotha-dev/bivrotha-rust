@@ -4,13 +4,19 @@
 //! and only events whose purpose is granted leave the process.
 #![doc = include_str!("../README.md")]
 
+pub mod flags;
+pub use flags::Decision;
+
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PURPOSE: &str = "analytics";
+/// Client credentials are exchanged at the management app, not the edge (C7).
+pub const DEFAULT_TOKEN_URL: &str = "https://app.bivrotha.com/api/oauth/token";
 const PURPOSES: &[(&str, &str)] = &[
     ("personalization", "PURPOSE_PERSONALIZATION"),
     ("analytics", "PURPOSE_ANALYTICS"),
@@ -58,6 +64,14 @@ pub struct Options {
     pub max_retries: u32,
     pub timeout: Duration,
     pub sleep: fn(Duration),
+    /// Client-credentials endpoint; default [`DEFAULT_TOKEN_URL`].
+    pub token_url: String,
+    /// How long the flag ruleset is cached before an ETag re-read (default 30 s).
+    pub flags_ttl: Duration,
+    /// Overrides the property environment in the flag document.
+    pub environment: String,
+    /// Keeps sends that fail transiently in an outbox file here, replayed in order.
+    pub offline_dir: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -71,6 +85,10 @@ impl Default for Options {
             max_retries: 3,
             timeout: Duration::from_secs(10),
             sleep: std::thread::sleep,
+            token_url: DEFAULT_TOKEN_URL.into(),
+            flags_ttl: Duration::from_secs(30),
+            environment: String::new(),
+            offline_dir: None,
         }
     }
 }
@@ -160,6 +178,29 @@ pub struct Client {
     agent: ureq::Agent,
     jwt: Mutex<Option<(String, Instant)>>,
     consent: Mutex<Option<HashSet<String>>>, // None = unset = denied
+    flags: Mutex<Option<FlagCache>>,
+    exposed: Mutex<HashSet<String>>,
+    outbox: Mutex<()>,
+}
+
+#[derive(Clone)]
+struct FlagCache {
+    flags: HashMap<String, Value>,
+    env: Option<String>,
+    etag: String,
+    at: Instant,
+}
+
+/// Options for [`Client::revoke`]: empty `purposes` means all; `erase` also deletes raw events.
+#[derive(Clone, Debug, Default)]
+pub struct RevokeOptions {
+    pub purposes: Vec<String>,
+    pub erase: bool,
+}
+
+/// Network errors and retryable HTTP statuses.
+fn transient(e: &Error) -> bool {
+    matches!(e, Error::Transport(_)) || e.retryable()
 }
 
 /// Lowercases/trims email and reduces phone to E.164-ish. The edge tokenises.
@@ -247,7 +288,15 @@ impl Client {
         }
         o.base_url = o.base_url.trim_end_matches('/').to_string();
         let agent = ureq::AgentBuilder::new().timeout(o.timeout).build();
-        Ok(Client { o, agent, jwt: Mutex::new(None), consent: Mutex::new(None) })
+        Ok(Client {
+            o,
+            agent,
+            jwt: Mutex::new(None),
+            consent: Mutex::new(None),
+            flags: Mutex::new(None),
+            exposed: Mutex::new(HashSet::new()),
+            outbox: Mutex::new(()),
+        })
     }
 
     /// Replaces the granted purposes. Until called, every send is dropped.
@@ -270,7 +319,7 @@ impl Client {
                 return Ok(t.clone());
             }
         }
-        let res = self.agent.post(&format!("{}/v1/oauth/token", self.o.base_url)).send_form(&[
+        let res = self.agent.post(&self.o.token_url).send_form(&[
             ("grant_type", "client_credentials"),
             ("client_id", &self.o.client_id),
             ("client_secret", &self.o.client_secret),
@@ -289,12 +338,7 @@ impl Client {
     }
 
     fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String)> {
-        let mut req = self.agent.request(method, &format!("{}{}", self.o.base_url, path));
-        if self.o.property_id.is_empty() {
-            req = req.set("authorization", &format!("Bearer {}", self.token()?));
-        } else {
-            req = req.set("x-bivrotha-property", &self.o.property_id).set("x-bivrotha-secret", &self.o.api_key);
-        }
+        let mut req = self.authorize(self.agent.request(method, &format!("{}{}", self.o.base_url, path)))?;
         if !idem.is_empty() {
             req = req.set("idempotency-key", idem);
         }
@@ -309,6 +353,14 @@ impl Client {
         let status = res.status();
         let body = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
         Ok((status, body))
+    }
+
+    fn authorize(&self, req: ureq::Request) -> Result<ureq::Request> {
+        Ok(if self.o.property_id.is_empty() {
+            req.set("authorization", &format!("Bearer {}", self.token()?))
+        } else {
+            req.set("x-bivrotha-property", &self.o.property_id).set("x-bivrotha-secret", &self.o.api_key)
+        })
     }
 
     fn send(&self, method: &str, path: &str, body: Option<&Value>, idem: &str) -> Result<Option<Value>> {
@@ -339,7 +391,7 @@ impl Client {
             return Ok(false);
         }
         let id = uuid_v7();
-        self.send("POST", "/v1/events", Some(&envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![])), &id)?;
+        self.deliver("/v1/events", envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]), &id)?;
         Ok(true)
     }
 
@@ -354,7 +406,7 @@ impl Client {
             return Ok(0);
         }
         let n = items.len();
-        self.send("POST", "/v1/batch", Some(&json!({"events": items})), &uuid_v7())?;
+        self.deliver("/v1/batch", json!({"events": items}), &uuid_v7())?;
         Ok(n)
     }
 
@@ -373,8 +425,161 @@ impl Client {
             }
         }
         let id = uuid_v7();
-        self.send("POST", "/v1/identify", Some(&envelope(&id, "identify", traits, who, purpose, ids)), &id)?;
+        self.deliver("/v1/identify", envelope(&id, "identify", traits, who, purpose, ids), &id)?;
         Ok(true)
+    }
+
+    /// Withdraws purposes for `subject`: collection stops and derived data is dropped.
+    pub fn revoke(&self, subject: &str, o: &RevokeOptions) -> Result<Value> {
+        let mut body = json!({"subject": subject});
+        if !o.purposes.is_empty() {
+            let ps: Vec<&str> = o.purposes.iter().map(|p| {
+                PURPOSES.iter().find(|(k, _)| *k == p.as_str()).map_or(p.as_str(), |(_, w)| w)
+            }).collect();
+            body["purposes"] = json!(ps);
+        }
+        if o.erase {
+            body["erase"] = json!(true);
+        }
+        Ok(self.send("POST", "/v1/consent/revoke", Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+    }
+
+    fn outbox_file(&self) -> Option<PathBuf> {
+        self.o.offline_dir.as_ref().map(|d| d.join("bivrotha-outbox.jsonl"))
+    }
+
+    /// POST with retries; with `offline_dir` a transient failure is kept on disk (with its
+    /// idempotency key, so a replay never double-counts) instead of returned.
+    fn deliver(&self, path: &str, body: Value, idem: &str) -> Result<()> {
+        match self.send("POST", path, Some(&body), idem) {
+            Ok(_) => {
+                if self.o.offline_dir.is_some() {
+                    let _ = self.flush_offline();
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let Some(file) = self.outbox_file().filter(|_| transient(&e)) else { return Err(e) };
+                let _g = self.outbox.lock().unwrap();
+                let line = json!({"path": path, "body": body, "idem": idem}).to_string();
+                use std::io::Write;
+                std::fs::OpenOptions::new().create(true).append(true).open(&file)
+                    .and_then(|mut f| writeln!(f, "{line}"))
+                    .map_err(|_| e)
+            }
+        }
+    }
+
+    /// Replays the offline outbox in order; stops at the first transient failure. A permanent 4xx
+    /// drops that entry. Returns how many entries are still waiting.
+    pub fn flush_offline(&self) -> Result<usize> {
+        let Some(file) = self.outbox_file() else { return Ok(0) };
+        let _g = self.outbox.lock().unwrap();
+        let Ok(raw) = std::fs::read_to_string(&file) else { return Ok(0) };
+        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        let mut left: &[&str] = &[];
+        for (i, line) in lines.iter().enumerate() {
+            let Ok(it) = serde_json::from_str::<Value>(line) else { continue };
+            let r = self.send("POST", it["path"].as_str().unwrap_or(""), Some(&it["body"]), it["idem"].as_str().unwrap_or(""));
+            if let Err(e) = r {
+                if transient(&e) {
+                    left = &lines[i..];
+                    break;
+                }
+            }
+        }
+        let tmp = file.with_extension("jsonl.tmp");
+        let body: String = left.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &file))
+            .map_err(|e| Error::Transport(e.to_string()))?;
+        Ok(left.len())
+    }
+
+    /// Fetches the flag document now (conditional on the last ETag).
+    pub fn refresh_flags(&self) -> Result<()> {
+        let cur = self.flags.lock().unwrap().clone();
+        let mut req = self.authorize(self.agent.get(&format!("{}/v1/flags", self.o.base_url)))?;
+        if let Some(c) = cur.as_ref().filter(|c| !c.etag.is_empty()) {
+            req = req.set("if-none-match", &c.etag);
+        }
+        let res = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(status, r)) => {
+                return Err(Error::Http { status, body: r.into_string().unwrap_or_default() })
+            }
+            Err(e) => return Err(Error::Transport(e.to_string())),
+        };
+        if res.status() == 304 {
+            if let Some(mut c) = cur {
+                c.at = Instant::now();
+                *self.flags.lock().unwrap() = Some(c);
+                return Ok(());
+            }
+        }
+        let etag = res.header("etag").unwrap_or("").to_string();
+        let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let doc: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
+        let flags = doc["flags"].as_array().into_iter().flatten()
+            .filter_map(|f| Some((f["key"].as_str()?.to_string(), f.clone())))
+            .collect();
+        let env = doc["environment"].as_str().map(str::to_string);
+        *self.flags.lock().unwrap() = Some(FlagCache { flags, env, etag, at: Instant::now() });
+        Ok(())
+    }
+
+    /// Evaluates `key` locally for `subject` (the account id once known, so the variant is the
+    /// same on every device). Without the personalization purpose or for an unknown flag: the
+    /// fallback. One `$exposure` event is tracked per subject, flag and variant.
+    pub fn flag_decision(&self, key: &str, subject: &str, segments: &[&str], traits: &Props, fallback: &str) -> Decision {
+        if !self.allowed("personalization") {
+            return Decision::miss(fallback, "no_consent");
+        }
+        let stale = self.flags.lock().unwrap().as_ref().map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
+        if stale && self.refresh_flags().is_err() && self.flags.lock().unwrap().is_none() {
+            return Decision::miss(fallback, "unknown_flag");
+        }
+        let (flag, env) = {
+            let g = self.flags.lock().unwrap();
+            let c = g.as_ref().expect("loaded above");
+            (c.flags.get(key).cloned(), c.env.clone())
+        };
+        let Some(flag) = flag else { return Decision::miss(fallback, "unknown_flag") };
+        let env = if self.o.environment.is_empty() { env } else { Some(self.o.environment.clone()) };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let ctx = json!({
+            "subject": subject, "personalization": true, "segments": segments, "traits": traits,
+            "environment": env, "now": now,
+        });
+        let mut d = flags::evaluate(&flag, &ctx);
+        if d.exposure && !subject.is_empty() {
+            self.expose(key, &d.variant, subject);
+        }
+        d.reason = if d.exposure { "evaluated" } else { "default" };
+        d
+    }
+
+    /// The variant key; see [`Client::flag_decision`].
+    pub fn flag(&self, key: &str, subject: &str) -> String {
+        self.flag_decision(key, subject, &[], &Props::new(), "control").variant
+    }
+
+    fn expose(&self, key: &str, variant: &str, subject: &str) {
+        let k = format!("{key}\0{variant}\0{subject}");
+        {
+            let mut seen = self.exposed.lock().unwrap();
+            if seen.len() >= 50_000 {
+                seen.clear(); // bounded; readouts dedupe repeats
+            }
+            if !seen.insert(k) {
+                return;
+            }
+        }
+        let mut props = Props::new();
+        props.insert("flag".into(), json!(key));
+        props.insert("variant".into(), json!(variant));
+        let who = Subject { anonymous_id: subject.into(), ..Default::default() };
+        // An exposure failure must never break the caller's request.
+        let _ = self.track(&Event { name: "$exposure".into(), props, subject: who, purpose: String::new() });
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {
