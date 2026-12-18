@@ -282,8 +282,36 @@ fn envelope(id: &str, name: &str, props: &Props, who: &Subject, purpose: &str, i
     env
 }
 
+/// Used when neither `base_url` nor `BIVROTHA_EDGE_URL` is set.
+pub const DEFAULT_EDGE_URL: &str = "https://edge.bivrotha.com";
+
+/// The variables the CLI, the MCP server and every server SDK share (CLI-1): `BIVROTHA_<name>`
+/// wins; `NET_<name>` is the deprecated pre-rename spelling. Empty counts as unset.
+pub fn env_default(name: &str) -> Option<String> {
+    env_default_with(name, |k| std::env::var(k).ok())
+}
+
+fn env_default_with(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut keys = vec![format!("BIVROTHA_{name}"), format!("NET_{name}")];
+    if name == "TOKEN" {
+        keys.push("NET_API_TOKEN".to_string());
+    }
+    keys.iter().filter_map(|k| get(k)).find(|v| !v.is_empty())
+}
+
 impl Client {
+    /// Unset `base_url`, `api_key` and `property_id` come from `BIVROTHA_EDGE_URL`,
+    /// `BIVROTHA_API_KEY` and `BIVROTHA_PROPERTY_ID` (`NET_*` still work).
     pub fn new(mut o: Options) -> Result<Self> {
+        if o.base_url.is_empty() {
+            o.base_url = env_default("EDGE_URL").unwrap_or_else(|| DEFAULT_EDGE_URL.to_string());
+        }
+        if o.api_key.is_empty() && o.client_id.is_empty() {
+            o.api_key = env_default("API_KEY").unwrap_or_default();
+        }
+        if o.property_id.is_empty() {
+            o.property_id = env_default("PROPERTY_ID").unwrap_or_default();
+        }
         if o.api_key.is_empty() && (o.client_id.is_empty() || o.client_secret.is_empty()) {
             return Err(Error::Config("api_key or client_id+client_secret required"));
         }
@@ -642,6 +670,27 @@ impl Client {
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
         Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::env_default_with;
+    use std::collections::HashMap;
+
+    #[test]
+    fn new_names_win_over_net() {
+        let m = |p: &[(&str, &str)]| {
+            let h: HashMap<String, String> =
+                p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            move |k: &str| h.get(k).cloned()
+        };
+        assert_eq!(env_default_with("ORG", m(&[("NET_ORG", "old")])).as_deref(), Some("old"));
+        let both = m(&[("NET_ORG", "old"), ("BIVROTHA_ORG", "new")]);
+        assert_eq!(env_default_with("ORG", both).as_deref(), Some("new"));
+        let legacy = m(&[("NET_API_TOKEN", "legacy")]);
+        assert_eq!(env_default_with("TOKEN", legacy).as_deref(), Some("legacy"));
+        assert_eq!(env_default_with("ORG", m(&[("BIVROTHA_ORG", "")])), None);
     }
 }
 
