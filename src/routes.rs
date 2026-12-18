@@ -13,3 +13,5 @@ pub const PROFILE: &str = "/v1/profiles/{subject}";
 pub const PROFILE_FEATURES: &str = "/v1/profiles/{subject}/features";
 pub const PROFILE_PREFERENCES: &str = "/v1/profiles/{subject}/preferences";
 pub const VISITOR_TOKENS: &str = "/v1/visitor-tokens";
+pub const PROFILE_CHANGES: &str = "/v1/profiles/changes";
+pub const PROFILE_CHANGES_STREAM: &str = "/v1/profiles/changes/stream";
