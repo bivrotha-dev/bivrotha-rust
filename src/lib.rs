@@ -872,7 +872,7 @@ impl Client {
     // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
     fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
         let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
-        let present: Vec<_> = q.iter().copied().filter(|(_, v)| v.map_or(false, |v| !v.is_empty())).collect();
+        let present: Vec<_> = q.iter().copied().filter(|(_, v)| v.is_some_and(|v| !v.is_empty())).collect();
         let qs = query(&present);
         if qs.is_empty() {
             format!("{base}/api/v1{path}")
@@ -892,7 +892,7 @@ impl Client {
         dry_run: bool,
     ) -> Result<Value> {
         if subject.is_none() && event_id.is_none() && from.is_none() && to.is_none() {
-            return Err(Error::Config("subject, event_id or a time range required".into()));
+            return Err(Error::Config("subject, event_id or a time range required"));
         }
         let url = self.mgmt(
             "/events",
