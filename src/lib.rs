@@ -588,6 +588,38 @@ impl Client {
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
+    /// Account or group profile (PRO-12). `update`: `kind`, `traits`, `members`, `addMembers`,
+    /// `removeMembers` (members are `{subject, role}`). Traits merge; `members` replaces the list.
+    pub fn set_group(&self, group_id: &str, update: &Value) -> Result<Value> {
+        let path = format!("/v1/groups/{}", pct(group_id));
+        Ok(self.send("PUT", &path, Some(update), "")?.unwrap_or(Value::Null))
+    }
+
+    /// The group rolled up from its members' consent-gated documents (default purpose analytics).
+    pub fn get_group(
+        &self,
+        group_id: &str,
+        purpose: Option<&str>,
+        after: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Value> {
+        let mut q: Vec<String> = Vec::new();
+        if let Some(p) = purpose {
+            q.push(format!("purpose={}", pct(p)));
+        }
+        if let Some(a) = after {
+            q.push(format!("after={}", pct(a)));
+        }
+        if let Some(l) = limit {
+            q.push(format!("limit={l}"));
+        }
+        let mut path = format!("/v1/groups/{}", pct(group_id));
+        if !q.is_empty() {
+            path = format!("{path}?{}", q.join("&"));
+        }
+        Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
+    }
+
     /// `req` is the one recommend body (docs/recommendations.md): `subject`, `slot`, `catalog`,
     /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
