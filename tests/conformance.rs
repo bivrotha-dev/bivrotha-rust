@@ -173,9 +173,9 @@ fn run(c: &Value, live: Option<(String, String, String)>) {
 fn conformance() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let raw = std::fs::read_to_string(format!("{dir}/testdata/conformance.json"))
-        .or_else(|_| std::fs::read_to_string(format!("{dir}/../py/conformance.json")))
+        .or_else(|_| std::fs::read_to_string(format!("{dir}/../conformance.json")))
         .expect("conformance.json");
-    let f: Value = serde_json::from_str(&raw).unwrap();
+    let f: Value = serde_json::from_str::<Value>(&raw).unwrap()["server"].clone();
     let env = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
     let live = match (env("BV_EDGE_URL"), env("BV_PROPERTY_ID"), env("BV_PROPERTY_SECRET")) {
         (Some(u), Some(i), Some(s)) => Some((u, i, s)),
