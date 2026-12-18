@@ -584,7 +584,7 @@ impl Client {
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {
-        let path = format!("/v1/profiles/{}/features?names={}&purpose={}", pct(subject), pct(&patterns.join(",")), pct(purpose));
+        let path = format!("/v1/profiles/{}/features?keys={}&purpose={}", pct(subject), pct(&patterns.join(",")), pct(purpose));
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
