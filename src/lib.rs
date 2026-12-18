@@ -863,8 +863,10 @@ impl Client {
     }
 
     /// `req` is the one recommend body (docs/recommendations.md): `subject`, `slot`, `catalog`,
-    /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
+    /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `candidates`, `seenIds`, `filters`, `rules`, `limit`,
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
+    /// `candidates`: `[{"id", "brand", "size", "category", "price" (number or {"amount", "currency"})}]`;
+    /// the response's `removed` lists `{"id", "reason"}` for candidates left out.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
         Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
     }
