@@ -380,7 +380,12 @@ impl Client {
     }
 
     fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String)> {
-        let mut req = self.authorize(self.agent.request(method, &format!("{}{}", self.o.base_url, path)))?;
+        let url = if path.starts_with("http://") || path.starts_with("https://") {
+            path.to_string()
+        } else {
+            format!("{}{}", self.o.base_url, path)
+        };
+        let mut req = self.authorize(self.agent.request(method, &url))?;
         if !idem.is_empty() {
             req = req.set("idempotency-key", idem);
         }
@@ -862,6 +867,112 @@ impl Client {
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
         Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
+    }
+
+    // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
+    fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
+        let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
+        let present: Vec<_> = q.iter().copied().filter(|(_, v)| v.map_or(false, |v| !v.is_empty())).collect();
+        let qs = query(&present);
+        if qs.is_empty() {
+            format!("{base}/api/v1{path}")
+        } else {
+            format!("{base}/api/v1{path}?{qs}")
+        }
+    }
+
+    /// DELETE /events by subject, event id or time range; `dry_run` counts without deleting.
+    pub fn delete_events(
+        &self,
+        subject: Option<&str>,
+        event_id: Option<&str>,
+        from: Option<&str>,
+        to: Option<&str>,
+        event_name: Option<&str>,
+        dry_run: bool,
+    ) -> Result<Value> {
+        if subject.is_none() && event_id.is_none() && from.is_none() && to.is_none() {
+            return Err(Error::Config("subject, event_id or a time range required".into()));
+        }
+        let url = self.mgmt(
+            "/events",
+            &[
+                ("subject", subject),
+                ("eventId", event_id),
+                ("from", from),
+                ("to", to),
+                ("eventName", event_name),
+                ("propertyId", Some(self.o.property_id.as_str())),
+                ("dryRun", dry_run.then_some("true")),
+            ],
+        );
+        Ok(self.send("DELETE", &url, None, &uuid_v7())?.unwrap_or(Value::Null))
+    }
+
+    /// POST /events/refunds: full refund when `amount` (a decimal string) is `None`.
+    pub fn refund(&self, event_id: &str, reason: &str, amount: Option<&str>, currency: Option<&str>) -> Result<Value> {
+        let mut body = json!({"eventId": event_id, "reason": reason});
+        if let Some(a) = amount {
+            body["amount"] = json!(a);
+        }
+        if let Some(c) = currency {
+            body["currency"] = json!(c);
+        }
+        Ok(self.send("POST", &self.mgmt("/events/refunds", &[]), Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+    }
+
+    /// GET /events/refunds, optionally for one purchase.
+    pub fn refunds(&self, event_id: Option<&str>) -> Result<Value> {
+        Ok(self.send("GET", &self.mgmt("/events/refunds", &[("eventId", event_id)]), None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// PUT /catalogs/items in chunks of 1000. `mode` "replace" over more than one chunk uses a replace
+    /// session: nothing is deleted until commit; a failed chunk aborts it. Returns `{upserted[, deleted]}`.
+    pub fn catalog_upsert(&self, items: &[Value], catalog: &str, mode: &str) -> Result<Value> {
+        if items.is_empty() {
+            return Ok(json!({"upserted": 0}));
+        }
+        let url = self.mgmt("/catalogs/items", &[]);
+        let rid = if mode == "replace" && items.len() > 1000 {
+            let r = self.send("POST", &format!("{url}/replace"), Some(&json!({"catalog": catalog})), &uuid_v7())?;
+            r.and_then(|v| v["replaceId"].as_str().map(String::from))
+        } else {
+            None
+        };
+        let run = || -> Result<Value> {
+            let (mut upserted, mut deleted) = (0u64, Value::Null);
+            for chunk in items.chunks(1000) {
+                let mut body = json!({"catalog": catalog, "mode": mode, "items": chunk});
+                if let Some(r) = &rid {
+                    body["replaceId"] = json!(r);
+                }
+                let r = self.send("PUT", &url, Some(&body), &uuid_v7())?.unwrap_or(Value::Null);
+                upserted += r["upserted"].as_u64().unwrap_or(0);
+                if !r["deleted"].is_null() {
+                    deleted = r["deleted"].clone();
+                }
+            }
+            if let Some(r) = &rid {
+                let c = self.send(
+                    "POST",
+                    &format!("{url}/replace/commit"),
+                    Some(&json!({"catalog": catalog, "replaceId": r})),
+                    &uuid_v7(),
+                )?;
+                deleted = c.map(|v| v["deleted"].clone()).unwrap_or(Value::Null);
+            }
+            let mut out = json!({"upserted": upserted});
+            if !deleted.is_null() {
+                out["deleted"] = deleted;
+            }
+            Ok(out)
+        };
+        run().map_err(|e| {
+            if let Some(r) = &rid {
+                let _ = self.send("DELETE", &format!("{url}/replace?replaceId={}", pct(r)), None, "");
+            }
+            e
+        })
     }
 }
 
