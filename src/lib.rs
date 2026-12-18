@@ -5,6 +5,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod flags;
+pub mod routes;
 pub use flags::Decision;
 
 use serde_json::{json, Map, Value};
@@ -391,7 +392,7 @@ impl Client {
             return Ok(false);
         }
         let id = uuid_v7();
-        self.deliver("/v1/events", envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]), &id)?;
+        self.deliver(routes::EVENTS, envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]), &id)?;
         Ok(true)
     }
 
@@ -406,7 +407,7 @@ impl Client {
             return Ok(0);
         }
         let n = items.len();
-        self.deliver("/v1/batch", json!({"events": items}), &uuid_v7())?;
+        self.deliver(routes::BATCH, json!({"events": items}), &uuid_v7())?;
         Ok(n)
     }
 
@@ -425,7 +426,7 @@ impl Client {
             }
         }
         let id = uuid_v7();
-        self.deliver("/v1/identify", envelope(&id, "identify", traits, who, purpose, ids), &id)?;
+        self.deliver(routes::IDENTIFY, envelope(&id, "identify", traits, who, purpose, ids), &id)?;
         Ok(true)
     }
 
@@ -441,7 +442,7 @@ impl Client {
         if o.erase {
             body["erase"] = json!(true);
         }
-        Ok(self.send("POST", "/v1/consent/revoke", Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self.send("POST", routes::CONSENT_REVOKE, Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
     }
 
     fn outbox_file(&self) -> Option<PathBuf> {
@@ -498,7 +499,7 @@ impl Client {
     /// Fetches the flag document now (conditional on the last ETag).
     pub fn refresh_flags(&self) -> Result<()> {
         let cur = self.flags.lock().unwrap().clone();
-        let mut req = self.authorize(self.agent.get(&format!("{}/v1/flags", self.o.base_url)))?;
+        let mut req = self.authorize(self.agent.get(&format!("{}{}", self.o.base_url, routes::FLAGS)))?;
         if let Some(c) = cur.as_ref().filter(|c| !c.etag.is_empty()) {
             req = req.set("if-none-match", &c.etag);
         }
@@ -591,7 +592,7 @@ impl Client {
     /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
-        Ok(self.send("POST", "/v1/recommend", Some(req), "")?.unwrap_or(Value::Null))
+        Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
     }
 }
 
