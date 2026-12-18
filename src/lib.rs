@@ -588,6 +588,17 @@ impl Client {
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
+    /// Mints a visitor token (PRO-6) for the anonymous visitor this server served; their browser
+    /// sends it as `X-Bivrotha-Visitor` to read or change only that visitor's profile. Returns
+    /// `{token, header, subject, expiresAt}`. `ttl_seconds`: 60 to 2592000 (None = 24h).
+    pub fn visitor_token(&self, subject: &str, ttl_seconds: Option<u32>) -> Result<Value> {
+        let mut body = json!({ "subject": subject });
+        if let Some(t) = ttl_seconds {
+            body["ttlSeconds"] = json!(t);
+        }
+        Ok(self.send("POST", routes::VISITOR_TOKENS, Some(&body), "")?.unwrap_or(Value::Null))
+    }
+
     /// `req` is the one recommend body (docs/recommendations.md): `subject`, `slot`, `catalog`,
     /// `strategy`, `itemId`, `segmentId`, `candidateIds`, `seenIds`, `filters`, `rules`, `limit`,
     /// `purpose`, `fields`. Omit `subject` for non-personal (session-less) recommendations.
