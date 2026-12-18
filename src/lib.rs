@@ -871,6 +871,30 @@ impl Client {
         Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
     }
 
+    /// What visitors like this one went on to do (POST /v1/lookalike, docs/lookalikes.md): aggregates
+    /// over at least 50 similar past visitors, never ids. `context` is the first request and session
+    /// (`referrer`, `utm`, `userAgent`, `landingUrl`, `localHour`, `events`); `options` may hold
+    /// `subject`, `consent`, `scope`, `outcomes`, `explain`. Nulls are dropped; nothing is attached.
+    pub fn lookalike(&self, context: Option<&Value>, options: Option<&Value>) -> Result<Value> {
+        let mut body = lookalike_body(options);
+        if let Some(c) = context.filter(|c| !c.is_null()) {
+            body.insert("context".into(), c.clone());
+        }
+        Ok(self.send("POST", routes::LOOKALIKE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+    }
+
+    /// Similarity to a seed (segment, audience, list, `best_customers`): `{score, percentile}`.
+    /// `options` names who is scored: `subject` or `context`.
+    pub fn lookalike_score(&self, seed: &str, options: Option<&Value>) -> Result<Value> {
+        if seed.is_empty() {
+            return Err(Error::Config("lookalike_score: seed is required"));
+        }
+        let mut body = Map::new();
+        body.insert("seed".into(), Value::from(seed));
+        body.extend(lookalike_body(options));
+        Ok(self.send("POST", routes::LOOKALIKE_SCORE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+    }
+
     // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
     fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
         let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
@@ -1007,4 +1031,12 @@ mod tests {
         assert_eq!(t.len(), 24, "{t}");
         assert!(t.starts_with("20") && t.ends_with('Z'));
     }
+}
+
+/// The non-null fields of a lookalike options object.
+fn lookalike_body(options: Option<&Value>) -> Map<String, Value> {
+    options
+        .and_then(Value::as_object)
+        .map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
 }
