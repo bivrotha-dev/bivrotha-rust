@@ -37,20 +37,20 @@ let r = c.recommend(&json!({"subject": "u1", "slot": "home", "limit": 5}))?;
 
 ## API
 
-| Method                                                  | Does                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `Client::new(Options)`                                  | `base_url`, `api_key`, `property_id`, `client_id`/`client_secret`                                |
-| `set_consent(&[&str])`                                  | Granted purposes                                                                                 |
-| `track(&Event)`                                         | `Ok(true)` if sent                                                                               |
-| `batch(&[Event])`                                       | Number sent                                                                                      |
-| `identify(&Subject, Option<&Contact>, &Props, purpose)` | Links ids, tokenises contacts                                                                    |
-| `features(subject, patterns, purpose)`                  | Profile features                                                                                 |
-| `recommend(&Value)`                                     | Posts the one recommend body as given (`subject`, `slot`, `catalog`, `strategy`, `filters`, ...) |
+| Method                                                        | Does                                                                                                                     |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `Client::new(Options)`                                        | `base_url`, `api_key`, `property_id`, `client_id`/`client_secret`                                                        |
+| `set_consent(&[&str])`                                        | Granted purposes                                                                                                         |
+| `track(&Event)`                                               | `Ok(true)` if sent                                                                                                       |
+| `batch(&[Event])`                                             | Number sent                                                                                                              |
+| `identify(&Subject, Option<&Contact>, &Props, purpose)`       | Links ids, tokenises contacts                                                                                            |
+| `features(subject, patterns, purpose)`                        | Profile features                                                                                                         |
+| `recommend(&Value)`                                           | Posts the one recommend body as given (`subject`, `slot`, `catalog`, `strategy`, `filters`, ...)                         |
 | `flag(key, subject)`, `flag_decision(...)`, `refresh_flags()` | Local flag evaluation (ruleset v2, `GET /v1/flags`, ETag re-read every `flags_ttl`); needs the `personalization` purpose |
-| `revoke(subject, &RevokeOptions)` | `POST /v1/consent/revoke`: withdraws purposes (all when empty) |
-| `flush_offline()` | With `offline_dir`, transiently failed sends wait in an outbox and replay in order |
-| `token_url` | Client-credentials endpoint, default `https://app.bivrotha.com/api/oauth/token` |
-| `normalize_contact`, `uuid_v7`                          | Helpers                                                                                          |
+| `revoke(subject, &RevokeOptions)`                             | `POST /v1/consent/revoke`: withdraws purposes (all when empty)                                                           |
+| `flush_offline()`                                             | With `offline_dir`, transiently failed sends wait in an outbox and replay in order                                       |
+| `token_url`                                                   | Client-credentials endpoint, default `https://app.bivrotha.com/api/oauth/token`                                          |
+| `normalize_contact`, `uuid_v7`                                | Helpers                                                                                                                  |
 
 Errors: `Error::Http { status, body }` for API failures; `code()`, `message()`, `fields()`,
 `request_id()`, `docs()` and `retryable()` read the API error shape. 429 and 5xx are retried first.
