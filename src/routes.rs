@@ -29,3 +29,5 @@ pub const BULK_IMPORT: &str = "/v1/import";
 pub const SEGMENT_MEMBERSHIP: &str = "/v1/segments/{segment}/membership/{subject}";
 pub const CONSENT: &str = "/v1/consent/{subject}";
 pub const EVENT_FATES: &str = "/v1/events/fates";
+pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
+pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
