@@ -74,6 +74,8 @@ pub struct Options {
     pub environment: String,
     /// Keeps sends that fail transiently in an outbox file here, replayed in order.
     pub offline_dir: Option<PathBuf>,
+    /// Sent as `?orgId` on management calls, for tokens that reach several orgs; default `BIVROTHA_ORG`.
+    pub org: String,
 }
 
 impl Default for Options {
@@ -91,6 +93,7 @@ impl Default for Options {
             flags_ttl: Duration::from_secs(30),
             environment: String::new(),
             offline_dir: None,
+            org: String::new(),
         }
     }
 }
@@ -387,6 +390,9 @@ impl Client {
         }
         if o.property_id.is_empty() {
             o.property_id = env_default("PROPERTY_ID").unwrap_or_default();
+        }
+        if o.org.is_empty() {
+            o.org = env_default("ORG").unwrap_or_default();
         }
         if o.api_key.is_empty() && (o.client_id.is_empty() || o.client_secret.is_empty()) {
             return Err(Error::Config("api_key or client_id+client_secret required"));
@@ -961,7 +967,8 @@ impl Client {
     // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
     fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
         let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
-        let present: Vec<_> = q.iter().copied().filter(|(_, v)| v.is_some_and(|v| !v.is_empty())).collect();
+        let org = [("orgId", Some(self.o.org.as_str()))]; // orgId first, like the py SDK
+        let present: Vec<_> = org.iter().chain(q).copied().filter(|(_, v)| v.is_some_and(|v| !v.is_empty())).collect();
         let qs = query(&present);
         if qs.is_empty() {
             format!("{base}/api/v1{path}")
@@ -1088,7 +1095,7 @@ impl Client {
         }
         let url = self.mgmt("/catalogs/items", &[]);
         let rid = if mode == "replace" && items.len() > 1000 {
-            let r = self.send("POST", &format!("{url}/replace"), Some(&json!({"catalog": catalog})), &uuid_v7())?;
+            let r = self.send("POST", &self.mgmt("/catalogs/items/replace", &[]), Some(&json!({"catalog": catalog})), &uuid_v7())?;
             r.and_then(|v| v["replaceId"].as_str().map(String::from))
         } else {
             None
@@ -1109,7 +1116,7 @@ impl Client {
             if let Some(r) = &rid {
                 let c = self.send(
                     "POST",
-                    &format!("{url}/replace/commit"),
+                    &self.mgmt("/catalogs/items/replace/commit", &[]),
                     Some(&json!({"catalog": catalog, "replaceId": r})),
                     &uuid_v7(),
                 )?;
@@ -1123,7 +1130,7 @@ impl Client {
         };
         run().map_err(|e| {
             if let Some(r) = &rid {
-                let _ = self.send("DELETE", &format!("{url}/replace?replaceId={}", pct(r)), None, "");
+                let _ = self.send("DELETE", &self.mgmt("/catalogs/items/replace", &[("replaceId", Some(r))]), None, "");
             }
             e
         })
@@ -1158,6 +1165,21 @@ mod tests {
         let t = super::now_rfc3339();
         assert_eq!(t.len(), 24, "{t}");
         assert!(t.starts_with("20") && t.ends_with('Z'));
+    }
+
+    #[test]
+    fn mgmt_sends_org_first() {
+        let o = super::Options {
+            api_key: "k".into(),
+            token_url: "https://m.invalid/api/oauth/token".into(),
+            org: "o 1".into(),
+            ..Default::default()
+        };
+        let c = super::Client::new(o).unwrap();
+        assert_eq!(
+            c.mgmt("/catalogs/items/replace", &[("replaceId", Some("r"))]),
+            "https://m.invalid/api/v1/catalogs/items/replace?orgId=o%201&replaceId=r"
+        );
     }
 }
 
