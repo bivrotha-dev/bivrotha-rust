@@ -36,6 +36,7 @@ pub const ALIAS_BATCH: &str = "/v1/alias/batch";
 pub const WHOAMI: &str = "/v1/whoami";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
+pub const CONSENT_CHANGE: &str = "/v1/consent/changes/{changeId}";
 
 /// Regional edge base URLs, by `region` option value.
 pub const REGIONS: &[(&str, &str)] = &[
