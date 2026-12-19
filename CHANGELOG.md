@@ -43,7 +43,7 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 - Local flag evaluation (`flag`, `flag_decision`, `refresh_flags`, `flags` module; ruleset v2, ETag re-reads), `revoke`, an offline outbox (`offline_dir`, `flush_offline`).
 - `Error::code()`, `message()`, `fields()`, `request_id()`, `docs()`, `retryable()` read the API error shape.
 - README documents every method, its edge route, retries and errors; links to the SDK support matrix and stability promise.
-- Release workflow publishes to the registry when enabled (see the monorepo `docs/sdk-releasing.md`).
+- Release workflow publishes to the registry when enabled (see the monorepo `docs/runbooks/sdk-releasing.md`).
 
 ### Fixed
 
