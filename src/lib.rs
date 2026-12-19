@@ -117,7 +117,7 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// Accessors over the API error shape `{error, message, fields:[{path, rule}], requestId, docs}`
+/// Accessors over the API error shape `{error, message, fields:[{path, rule}], requestId, docs, retryable, retryAfter}`
 /// carried in [`Error::Http`]'s body. They return `None` for transport and config errors.
 impl Error {
     fn api(&self) -> Option<(u16, Value)> {
@@ -193,9 +193,21 @@ impl Error {
         self.code().as_deref() == Some("invalid_cursor")
     }
 
-    /// True for 408, 429 and 5xx.
+    /// The body's `retryable` when the server sent it, else true for 408, 429 and 5xx.
     pub fn retryable(&self) -> bool {
-        matches!(self, Error::Http { status, .. } if *status == 408 || *status == 429 || *status >= 500)
+        match self {
+            Error::Http { status, .. } => match self.api().and_then(|(_, j)| j.get("retryable").and_then(Value::as_bool)) {
+                Some(r) => r,
+                None => *status == 408 || *status == 429 || *status >= 500,
+            },
+            _ => false,
+        }
+    }
+
+    /// Seconds to wait before trying again, from the body's `retryAfter`; `None` when it names none.
+    pub fn retry_after(&self) -> Option<u64> {
+        let (_, j) = self.api()?;
+        j.get("retryAfter").and_then(Value::as_f64).filter(|n| *n > 0.0).map(|n| n.ceil() as u64)
     }
 }
 
@@ -484,6 +496,7 @@ impl Client {
         let mut attempt = 0;
         loop {
             let last = attempt >= self.o.max_retries;
+            let mut wait = 0;
             match self.once(method, path, payload.as_deref(), idem) {
                 Ok((s, raw)) if s < 300 => {
                     if s == 204 || raw.is_empty() {
@@ -491,11 +504,17 @@ impl Client {
                     }
                     return serde_json::from_str(&raw).map(Some).map_err(|e| Error::Transport(e.to_string()));
                 }
-                Ok((status, body)) if !(status == 429 || status >= 500) || last => return Err(Error::Http { status, body }),
+                Ok((status, body)) => {
+                    let e = Error::Http { status, body };
+                    if !e.retryable() || last {
+                        return Err(e);
+                    }
+                    wait = e.retry_after().map_or(0, |s| s * 1000);
+                }
                 Err(e) if last => return Err(e),
                 _ => {}
             }
-            (self.o.sleep)(Duration::from_millis(jitter_ms(attempt)));
+            (self.o.sleep)(Duration::from_millis(jitter_ms(attempt).max(wait)));
             attempt += 1;
         }
     }

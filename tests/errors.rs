@@ -22,3 +22,17 @@ fn non_json_body() {
     assert!(e.retryable());
     assert_eq!(Error::Config("x").code(), None);
 }
+
+#[test]
+fn retryable_and_retry_after_come_from_the_body() {
+    let e = Error::Http { status: 429, body: r#"{"error":"rate_limited","retryable":true,"retryAfter":12}"#.into() };
+    assert!(e.retryable());
+    assert_eq!(e.retry_after(), Some(12));
+    let no = Error::Http { status: 503, body: r#"{"error":"profile_unavailable","retryable":false}"#.into() };
+    assert!(!no.retryable());
+    let yes = Error::Http { status: 400, body: r#"{"error":"x","retryable":true}"#.into() };
+    assert!(yes.retryable());
+    let old = Error::Http { status: 502, body: r#"{"error":"upstream_error"}"#.into() };
+    assert!(old.retryable());
+    assert_eq!(old.retry_after(), None);
+}
