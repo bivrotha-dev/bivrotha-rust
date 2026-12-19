@@ -40,6 +40,7 @@ pub const PREDICTION_SCORES_LOOKUP: &str = "/v1/predictions/scores/lookup";
 pub const WHOAMI: &str = "/v1/whoami";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
+pub const IMPORT_STATUS: &str = "/v1/import/status";
 pub const CONSENT_CHANGE: &str = "/v1/consent/changes/{changeId}";
 pub const HANDOFF_ISSUE: &str = "/v1/handoff/issue";
 pub const HANDOFF_REDEEM: &str = "/v1/handoff/redeem";
