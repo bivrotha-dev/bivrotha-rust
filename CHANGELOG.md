@@ -4,9 +4,21 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- `jobs()` (management API): `list`, `get`, `cancel` and `wait` for long-running operations; `wait` fails with
+  code `job_wait_timeout` when the job is still running at the timeout.
+- `consent(subject)`: the stored consent of the person a subject belongs to (`GET /v1/consent/{subject}`).
+- `Error::Http` gains `retry_after` (seconds, from `Retry-After`) and `Error::retry_after()`; a 429
+  `erase_rate_limited` on `revoke` with `erase` is returned at once and never retried.
+- `tombstone` and `lift_tombstone` (management API).
+
 ### Changed
 
 - Warns once when the `api_key` does not start with `bvk_` (`expected a bvk_ secret key`). The key is never printed. `api_key_warning` is public.
+- An event with only an account id sends `subject {accountId}` alone; `propertyIdScoped` is sent only for an
+  anonymous id, and an event id no longer stands in for a missing subject.
+- `Error::Http` has a third field, `retry_after: Option<u64>`: construct it with `retry_after: None`.
 
 ## [0.4.1] - 2026-12-19
 

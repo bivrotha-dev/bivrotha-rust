@@ -48,6 +48,7 @@ let r = c.recommend(&json!({"subject": "u1", "slot": "home", "limit": 5}))?;
 | `recommend(&Value)`                                           | Posts the one recommend body as given (`subject`, `slot`, `catalog`, `strategy`, `filters`, ...)                         |
 | `flag(key, subject)`, `flag_decision(...)`, `refresh_flags()` | Local flag evaluation (ruleset v2, `GET /v1/flags`, ETag re-read every `flags_ttl`); needs the `personalization` purpose |
 | `revoke(subject, &RevokeOptions)`                             | `POST /v1/consent/revoke`: withdraws purposes (all when empty)                                                           |
+| `consent(subject)`                                            | `GET /v1/consent/{subject}`: stored consent of the person the subject belongs to                                         |
 | `flush_offline()`                                             | With `offline_dir`, transiently failed sends wait in an outbox and replay in order                                       |
 | `token_url`                                                   | Client-credentials endpoint, default `https://app.bivrotha.com/api/oauth/token`                                          |
 | `normalize_contact`, `uuid_v7`                                | Helpers                                                                                                                  |
@@ -62,11 +63,15 @@ for a in client.paginate("/audiences", &[("sort", "-createdAt")]) {
 client.set_aspect_override("demographics.age_band", &json!({"label": "Age group"}))?;
 ```
 
+Jobs of long operations: `client.jobs().list(&[("status", "running")])`, `get(id)`, `cancel(id)` and
+`wait(id, timeout, interval)`, which returns the ended job or an error with code `job_wait_timeout`.
+
 Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_override`, `billing`
 (with `devLookups`), `install_vocabulary(Some("v1"), merge)`, `delete_events`, `refund`, `refunds`,
 `catalog_upsert`. `recommend` results carry `removed: [{id, reason}]`.
 
-Errors: `Error::Http { status, body }` for API failures; `code()`, `message()`, `fields()`,
+Errors: `Error::Http { status, body, retry_after }` for API failures (`retry_after()` reads `Retry-After`; a 429
+`erase_rate_limited` on `revoke` with `erase` is returned at once, never retried); `code()`, `message()`, `fields()`,
 `request_id()`, `docs()` and `retryable()` read the API error shape; `is_plan_upgrade_required()`
 with `required_plan()`/`feature()` (402) and `is_invalid_cursor()` (restart the listing). 429 and 5xx are retried first.
 
