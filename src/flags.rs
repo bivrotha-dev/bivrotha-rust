@@ -35,15 +35,29 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// RFC 3339 to Unix ms; `None` when malformed (the bound is then ignored, like the engine).
 pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ')
-        || b[13] != b':' || b[16] != b':' {
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let n = |r: std::ops::Range<usize>| -> Option<i64> {
         let t = s.get(r)?;
-        t.bytes().all(|c| c.is_ascii_digit()).then(|| t.parse().ok())?
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
     };
-    let (y, mo, d, h, mi, se) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let (y, mo, d, h, mi, se) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
     let mut rest = &s[19..];
     let mut ms = 0;
     if let Some(f) = rest.strip_prefix('.') {
@@ -63,12 +77,35 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
             }
             let (oh, om) = (n(s.len() - 5..s.len() - 3)?, n(s.len() - 2..s.len())?);
             let v = oh * 3600 + om * 60;
-            if rb[0] == b'-' { -v } else { v }
+            if rb[0] == b'-' {
+                -v
+            } else {
+                v
+            }
         }
     };
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let dim = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if !(1..=12).contains(&mo) || d < 1 || d > dim[(mo - 1) as usize] || h > 23 || mi > 59 || se > 59 {
+    let dim = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&mo)
+        || d < 1
+        || d > dim[(mo - 1) as usize]
+        || h > 23
+        || mi > 59
+        || se > 59
+    {
         return None;
     }
     let secs = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - off;
@@ -145,7 +182,12 @@ pub struct Decision {
 
 impl Decision {
     pub(crate) fn miss(fallback: &str, reason: &'static str) -> Self {
-        Decision { variant: fallback.into(), value: json!(fallback), exposure: false, reason }
+        Decision {
+            variant: fallback.into(),
+            value: json!(fallback),
+            exposure: false,
+            reason,
+        }
     }
 
     /// `{variant, value, exposure}`, the shape of the shared vectors.
@@ -161,27 +203,45 @@ pub fn evaluate(flag: &Value, ctx: &Value) -> Decision {
     let variants = flag["variants"].as_array().unwrap_or(&empty);
     let weight = |v: &Value| v["weight"].as_f64().unwrap_or(0.0);
     let decide = |key: &str, exposure: bool| {
-        let v = variants.iter().find(|x| x["key"].as_str() == Some(key)).map(|x| &x["value"]);
+        let v = variants
+            .iter()
+            .find(|x| x["key"].as_str() == Some(key))
+            .map(|x| &x["value"]);
         let value = match v {
             Some(v) if !v.is_null() => v.clone(),
             _ => json!(key),
         };
-        Decision { variant: key.into(), value, exposure, reason: "" }
+        Decision {
+            variant: key.into(),
+            value,
+            exposure,
+            reason: "",
+        }
     };
     let dflt = decide(flag["default_variant"].as_str().unwrap_or("control"), false);
     let total: f64 = variants.iter().map(weight).sum();
     let subject = ctx["subject"].as_str().unwrap_or("");
-    if ctx["personalization"] != json!(true) || flag["enabled"] != json!(true) || total == 0.0 || subject.is_empty() {
+    if ctx["personalization"] != json!(true)
+        || flag["enabled"] != json!(true)
+        || total == 0.0
+        || subject.is_empty()
+    {
         return dflt;
     }
     if let Some(envs) = flag["environments"].as_array() {
-        if !envs.is_empty() && !envs.iter().any(|e| same(e, &ctx["environment"]) && !e.is_null()) {
+        if !envs.is_empty()
+            && !envs
+                .iter()
+                .any(|e| same(e, &ctx["environment"]) && !e.is_null())
+        {
             return dflt;
         }
     }
     if let Some(now) = ctx["now"].as_f64() {
         let bound = |k: &str| flag[k].as_str().and_then(parse_rfc3339_ms);
-        if bound("start_at").is_some_and(|s| now < s as f64) || bound("end_at").is_some_and(|e| now >= e as f64) {
+        if bound("start_at").is_some_and(|s| now < s as f64)
+            || bound("end_at").is_some_and(|e| now >= e as f64)
+        {
             return dflt;
         }
     }
@@ -200,7 +260,12 @@ pub fn evaluate(flag: &Value, ctx: &Value) -> Decision {
         dflt.clone()
     };
     for r in flag["rules"].as_array().unwrap_or(&empty) {
-        if !r["conditions"].as_array().unwrap_or(&empty).iter().all(|c| matches(c, ctx)) {
+        if !r["conditions"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .all(|c| matches(c, ctx))
+        {
             continue;
         }
         if let Some(v) = r["variant"].as_str() {
@@ -209,7 +274,12 @@ pub fn evaluate(flag: &Value, ctx: &Value) -> Decision {
         return split(r["rollout_pct"].as_f64().unwrap_or(100.0));
     }
     if let Some(aud) = flag["audience"].as_str().filter(|a| !a.is_empty()) {
-        if !ctx["segments"].as_array().unwrap_or(&empty).iter().any(|s| s.as_str() == Some(aud)) {
+        if !ctx["segments"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .any(|s| s.as_str() == Some(aud))
+        {
             return dflt;
         }
     }
@@ -228,13 +298,22 @@ mod tests {
             .expect("flags-v2-vectors.json");
         let v: Value = serde_json::from_str(&raw).unwrap();
         for b in v["bucket"].as_array().unwrap() {
-            let got = bucket(b["salt"].as_str().unwrap(), b["flag"].as_str().unwrap(), b["subject"].as_str().unwrap());
+            let got = bucket(
+                b["salt"].as_str().unwrap(),
+                b["flag"].as_str().unwrap(),
+                b["subject"].as_str().unwrap(),
+            );
             assert_eq!(format!("{got:.12}"), b["value"].as_str().unwrap());
         }
         let flags = v["flags"].as_array().unwrap();
         for c in v["cases"].as_array().unwrap() {
             let f = flags.iter().find(|f| f["key"] == c["flag"]).unwrap();
-            assert_eq!(evaluate(f, &c["ctx"]).to_json(), c["expect"], "{}", c["name"]);
+            assert_eq!(
+                evaluate(f, &c["ctx"]).to_json(),
+                c["expect"],
+                "{}",
+                c["name"]
+            );
         }
     }
 
@@ -242,7 +321,10 @@ mod tests {
     fn rfc3339() {
         let start = parse_rfc3339_ms("2026-12-17T10:00:00Z").unwrap();
         assert_eq!(start, 1_797_501_600_000);
-        assert_eq!(parse_rfc3339_ms("2026-12-18T10:00:00.500+01:00"), Some(start + 23 * 3_600_000 + 500));
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-18T10:00:00.500+01:00"),
+            Some(start + 23 * 3_600_000 + 500)
+        );
         assert_eq!(parse_rfc3339_ms("2026-13-01T00:00:00Z"), None);
     }
 }

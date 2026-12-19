@@ -43,14 +43,23 @@ let r = c.recommend(&json!({"subject": "u1", "slot": "home", "limit": 5}))?;
 | `set_consent(&[&str])`                                        | Granted purposes                                                                                                         |
 | `track(&Event)`                                               | `Ok(true)` if sent                                                                                                       |
 | `batch(&[Event])`                                             | Number sent                                                                                                              |
+| `batch_with(&[Event], Option<&BatchDefaults>)`                | Batch with shared `defaults` sent once; returns `BatchResult { sent, receipts }` (`replayed`, `payload_mismatches`, per-event `duplicate_of`, `first_received_at`, `payload_matches`) |
+| `wait_processed(&Event, timeout_ms)`                          | `?wait=processed`: the event's fate (`fate`, `reached`, `waited_ms`, `skipped`); `Ok(None)` without consent             |
+| `alias_batch(&[AliasPair], dry_run, purpose)`                 | `POST /v1/alias/batch`: per-pair status, `observed_at`, dry run; needs `personalization` consent                        |
+| `event_id_from(namespace, &[parts])`                          | Deterministic UUIDv5 event id (EV-18)                                                                                    |
 | `identify(&Subject, Option<&Contact>, &Props, purpose)`       | Links ids, tokenises contacts                                                                                            |
 | `features(subject, patterns, purpose)`                        | Profile features                                                                                                         |
 | `recommend(&Value)`                                           | Posts the one recommend body as given (`subject`, `slot`, `catalog`, `strategy`, `filters`, ...)                         |
 | `flag(key, subject)`, `flag_decision(...)`, `refresh_flags()` | Local flag evaluation (ruleset v2, `GET /v1/flags`, ETag re-read every `flags_ttl`); needs the `personalization` purpose |
 | `revoke(subject, &RevokeOptions)`                             | `POST /v1/consent/revoke`: withdraws purposes (all when empty)                                                           |
+| `consent(subject)`                                            | `GET /v1/consent/{subject}`: stored consent of the person the subject belongs to                                         |
 | `flush_offline()`                                             | With `offline_dir`, transiently failed sends wait in an outbox and replay in order                                       |
 | `token_url`                                                   | Client-credentials endpoint, default `https://app.bivrotha.com/api/oauth/token`                                          |
 | `normalize_contact`, `uuid_v7`                                | Helpers                                                                                                                  |
+
+Trace context: set `Event::traceparent` (or `Options::traceparent` for a client built per request from the
+incoming `traceparent` header). Only valid W3C values (lower-case hex, non-zero ids, version not `ff`) are sent, as the
+event's top-level `traceparent`; an invalid one is dropped and the event still goes out. `valid_traceparent` checks one.
 
 Management API (`/api/v1` on the host `token_url` points at; needs `client_id`/`client_secret`):
 
@@ -62,11 +71,15 @@ for a in client.paginate("/audiences", &[("sort", "-createdAt")]) {
 client.set_aspect_override("demographics.age_band", &json!({"label": "Age group"}))?;
 ```
 
+Jobs of long operations: `client.jobs().list(&[("status", "running")])`, `get(id)`, `cancel(id)` and
+`wait(id, timeout, interval)`, which returns the ended job or an error with code `job_wait_timeout`.
+
 Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_override`, `billing`
 (with `devLookups`), `install_vocabulary(Some("v1"), merge)`, `delete_events`, `refund`, `refunds`,
 `catalog_upsert`. `recommend` results carry `removed: [{id, reason}]`.
 
-Errors: `Error::Http { status, body }` for API failures; `code()`, `message()`, `fields()`,
+Errors: `Error::Http { status, body, retry_after }` for API failures (`retry_after()` reads `Retry-After`; a 429
+`erase_rate_limited` on `revoke` with `erase` is returned at once, never retried); `code()`, `message()`, `fields()`,
 `request_id()`, `docs()` and `retryable()` read the API error shape; `is_plan_upgrade_required()`
 with `required_plan()`/`feature()` (402) and `is_invalid_cursor()` (restart the listing). 429 and 5xx are retried first.
 

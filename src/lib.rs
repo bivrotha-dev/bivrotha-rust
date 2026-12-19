@@ -4,15 +4,23 @@
 //! and only events whose purpose is granted leave the process.
 #![doc = include_str!("../README.md")]
 
+pub mod alias;
+pub mod event_id;
 pub mod flags;
+pub mod receipts;
 pub mod routes;
 pub mod sse;
+pub mod trace;
+pub use alias::{AliasBatchResult, AliasBatchRow, AliasPair};
+pub use event_id::event_id_from;
 pub use flags::Decision;
+pub use receipts::{BatchDefaults, BatchResult, Receipt, Receipts, WaitOutcome, WaitedWrite};
+pub use trace::{pick_traceparent, valid_traceparent};
 
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +60,9 @@ pub struct Event {
     pub props: Props,
     pub subject: Subject,
     pub purpose: String,
+    /// W3C trace context (DX-107) of this event; sent as the event's `traceparent` only when valid,
+    /// else [`Options::traceparent`] is tried. Empty = none.
+    pub traceparent: String,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +87,9 @@ pub struct Options {
     pub offline_dir: Option<PathBuf>,
     /// Sent as `?orgId` on management calls, for tokens that reach several orgs; default `BIVROTHA_ORG`.
     pub org: String,
+    /// Default `traceparent` for events without a valid one of their own, e.g. the incoming request's
+    /// header on a client built per request. Invalid values are never sent.
+    pub traceparent: String,
 }
 
 impl Default for Options {
@@ -94,6 +108,7 @@ impl Default for Options {
             environment: String::new(),
             offline_dir: None,
             org: String::new(),
+            traceparent: String::new(),
         }
     }
 }
@@ -101,7 +116,12 @@ impl Default for Options {
 #[derive(Debug)]
 pub enum Error {
     /// Non-retryable (or exhausted) HTTP failure.
-    Http { status: u16, body: String },
+    /// `retry_after` is the `Retry-After` header in seconds, when the server sent one.
+    Http {
+        status: u16,
+        body: String,
+        retry_after: Option<u64>,
+    },
     Transport(String),
     Config(&'static str),
 }
@@ -109,7 +129,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Http { status, body } => write!(f, "bivrotha: http {status}: {body}"),
+            Error::Http { status, body, .. } => write!(f, "bivrotha: http {status}: {body}"),
             Error::Transport(e) => write!(f, "bivrotha: {e}"),
             Error::Config(e) => write!(f, "bivrotha: {e}"),
         }
@@ -122,7 +142,7 @@ impl std::error::Error for Error {}
 impl Error {
     fn api(&self) -> Option<(u16, Value)> {
         match self {
-            Error::Http { status, body } => {
+            Error::Http { status, body, .. } => {
                 Some((*status, serde_json::from_str(body).unwrap_or(Value::Null)))
             }
             _ => None,
@@ -131,7 +151,10 @@ impl Error {
 
     fn api_str(&self, key: &str) -> Option<String> {
         let (_, j) = self.api()?;
-        j.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+        j.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
     }
 
     /// The API error code (`invalid_request`, `plan_upgrade_required`, `server_only`, ...), or
@@ -141,7 +164,11 @@ impl Error {
         if self.fields().iter().any(|(_, r)| r == "invalid_cursor") {
             return Some("invalid_cursor".into());
         }
-        Some(self.api_str("error").or_else(|| self.api_str("code")).unwrap_or_else(|| format!("http_{status}")))
+        Some(
+            self.api_str("error")
+                .or_else(|| self.api_str("code"))
+                .unwrap_or_else(|| format!("http_{status}")),
+        )
     }
 
     /// The API message, else the first 500 bytes of the body.
@@ -150,20 +177,31 @@ impl Error {
             return Some(m);
         }
         match self {
-            Error::Http { body, .. } if !body.is_empty() => {
-                Some(body.chars().take(500).collect())
-            }
+            Error::Http { body, .. } if !body.is_empty() => Some(body.chars().take(500).collect()),
             _ => self.code(),
         }
     }
 
     /// Invalid fields as `(path, rule)`.
     pub fn fields(&self) -> Vec<(String, String)> {
-        let Some((_, j)) = self.api() else { return vec![] };
-        j.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(|f| {
-            let path = f.get("path")?.as_str()?.to_string();
-            Some((path, f.get("rule").and_then(Value::as_str).unwrap_or("").to_string()))
-        }).collect()
+        let Some((_, j)) = self.api() else {
+            return vec![];
+        };
+        j.get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let path = f.get("path")?.as_str()?.to_string();
+                Some((
+                    path,
+                    f.get("rule")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                ))
+            })
+            .collect()
     }
 
     pub fn request_id(&self) -> Option<String> {
@@ -193,21 +231,41 @@ impl Error {
         self.code().as_deref() == Some("invalid_cursor")
     }
 
-    /// The body's `retryable` when the server sent it, else true for 408, 429 and 5xx.
+    /// The body's `retryable` when the server sent it, else true for 408, 429 and 5xx. Never 429
+    /// `erase_rate_limited` (the hourly erase limit does not clear by retrying; wait `retry_after()` seconds).
     pub fn retryable(&self) -> bool {
         match self {
-            Error::Http { status, .. } => match self.api().and_then(|(_, j)| j.get("retryable").and_then(Value::as_bool)) {
-                Some(r) => r,
-                None => *status == 408 || *status == 429 || *status >= 500,
-            },
+            Error::Http { status, .. } => {
+                if self.code().as_deref() == Some("erase_rate_limited") {
+                    return false;
+                }
+                match self
+                    .api()
+                    .and_then(|(_, j)| j.get("retryable").and_then(Value::as_bool))
+                {
+                    Some(r) => r,
+                    None => *status == 408 || *status == 429 || *status >= 500,
+                }
+            }
             _ => false,
         }
     }
 
-    /// Seconds to wait before trying again, from the body's `retryAfter`; `None` when it names none.
+    /// Seconds to wait before trying again: the `Retry-After` header, else the body's `retryAfter`;
+    /// `None` when neither names one.
     pub fn retry_after(&self) -> Option<u64> {
+        if let Error::Http {
+            retry_after: Some(s),
+            ..
+        } = self
+        {
+            return Some(*s);
+        }
         let (_, j) = self.api()?;
-        j.get("retryAfter").and_then(Value::as_f64).filter(|n| *n > 0.0).map(|n| n.ceil() as u64)
+        j.get("retryAfter")
+            .and_then(Value::as_f64)
+            .filter(|n| *n > 0.0)
+            .map(|n| n.ceil() as u64)
     }
 }
 
@@ -232,9 +290,16 @@ impl Iterator for Pages<'_> {
             if self.done {
                 return None;
             }
-            let mut q: Vec<(&str, Option<&str>)> = self.query.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))).collect();
+            let mut q: Vec<(&str, Option<&str>)> = self
+                .query
+                .iter()
+                .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+                .collect();
             q.push(("cursor", self.cursor.as_deref()));
-            let page = match self.client.send("GET", &self.client.mgmt(&self.path, &q), None, "") {
+            let page = match self
+                .client
+                .send("GET", &self.client.mgmt(&self.path, &q), None, "")
+            {
                 Ok(p) => p.unwrap_or(Value::Null),
                 Err(e) => {
                     self.done = true;
@@ -246,10 +311,79 @@ impl Iterator for Pages<'_> {
                     self.buf.extend(a.iter().cloned());
                 }
             }
-            self.cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+            self.cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
             self.done = self.cursor.is_none();
         }
         self.buf.pop_front().map(Ok)
+    }
+}
+
+/// The management jobs resource, from [`Client::jobs`].
+pub struct Jobs<'a> {
+    client: &'a Client,
+}
+
+impl Jobs<'_> {
+    /// GET /jobs, one page `{items, total, nextCursor}`, newest first. `query`: `kind`, `status`,
+    /// `limit`, `cursor`.
+    pub fn list(&self, query: &[(&str, &str)]) -> Result<Value> {
+        let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
+        Ok(self
+            .client
+            .send("GET", &self.client.mgmt("/jobs", &q), None, "")?
+            .unwrap_or(Value::Null))
+    }
+
+    /// GET /jobs/{id}.
+    pub fn get(&self, id: &str) -> Result<Value> {
+        let url = self.client.mgmt(&format!("/jobs/{}", pct(id)), &[]);
+        Ok(self
+            .client
+            .send("GET", &url, None, "")?
+            .unwrap_or(Value::Null))
+    }
+
+    /// POST /jobs/{id}/cancel; a job that has already ended is a 409 conflict.
+    pub fn cancel(&self, id: &str) -> Result<Value> {
+        let url = self.client.mgmt(&format!("/jobs/{}/cancel", pct(id)), &[]);
+        Ok(self
+            .client
+            .send("POST", &url, None, &uuid_v7())?
+            .unwrap_or(Value::Null))
+    }
+
+    /// Polls until the job has ended and returns it (succeeded, failed or cancelled: check
+    /// `status`). After `timeout` (None = 5 minutes) it fails with code `job_wait_timeout`; the job
+    /// keeps running. `interval` None = 2 seconds.
+    pub fn wait(
+        &self,
+        id: &str,
+        timeout: Option<Duration>,
+        interval: Option<Duration>,
+    ) -> Result<Value> {
+        let until = Instant::now() + timeout.unwrap_or(Duration::from_secs(300));
+        let interval = interval.unwrap_or(Duration::from_secs(2));
+        loop {
+            let job = self.get(id)?;
+            let status = job["status"].as_str().unwrap_or_default();
+            if status != "queued" && status != "running" {
+                return Ok(job);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let body = json!({"error": "job_wait_timeout", "message": format!("job {id} is still {status}")});
+                return Err(Error::Http {
+                    status: 0,
+                    body: body.to_string(),
+                    retry_after: None,
+                });
+            }
+            (self.client.o.sleep)(interval.min(left));
+        }
     }
 }
 
@@ -285,28 +419,47 @@ fn transient(e: &Error) -> bool {
 
 /// Lowercases/trims email and reduces phone to E.164-ish. The edge tokenises.
 pub fn normalize_contact(c: &Contact) -> Contact {
-    let mut phone: String = c.phone.chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
+    let mut phone: String = c
+        .phone
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || *ch == '+')
+        .collect();
     if let Some(rest) = phone.strip_prefix('+') {
         phone = format!("+{}", rest.replace('+', ""));
     }
-    Contact { email: c.email.trim().to_lowercase(), phone }
+    Contact {
+        email: c.email.trim().to_lowercase(),
+        phone,
+    }
 }
 
 /// A UUIDv7 (the edge requires v7 event ids).
 pub fn uuid_v7() -> String {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("os rng");
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     b[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
     b[6] = b[6] & 0x0f | 0x70;
     b[8] = b[8] & 0x3f | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// RFC 3339 UTC with millis, without a date crate.
 fn now_rfc3339() -> String {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let (secs, ms) = (d.as_secs() as i64, d.subsec_millis());
     let (days, sod) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Howard Hinnant's civil_from_days.
@@ -319,13 +472,20 @@ fn now_rfc3339() -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
 }
 
 fn pct(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -350,12 +510,30 @@ fn jitter_ms(attempt: u32) -> u64 {
     u64::from_le_bytes(r) % (cap + 1)
 }
 
-/// Builds the proto-JSON event.v1.Envelope. The scoped id falls back to account/anonymous id, then the event id.
-fn envelope(id: &str, name: &str, props: &Props, who: &Subject, purpose: &str, ids: Vec<Value>) -> Value {
-    let purpose = if purpose.is_empty() { DEFAULT_PURPOSE } else { purpose };
-    let purpose = PURPOSES.iter().find(|(k, _)| *k == purpose).map_or(purpose, |(_, v)| v);
-    let scoped = [&who.anonymous_id, &who.account_id].into_iter().find(|s| !s.is_empty()).map_or(id, |s| s.as_str());
-    let mut subject = json!({"propertyIdScoped": scoped});
+/// Builds the proto-JSON event.v1.Envelope. `propertyIdScoped` is the anonymous id only: with an account id
+/// alone the edge stores the event under the account, and an event id never stands in for a subject.
+fn envelope(
+    id: &str,
+    name: &str,
+    props: &Props,
+    who: &Subject,
+    purpose: &str,
+    ids: Vec<Value>,
+    traceparent: &str,
+) -> Value {
+    let purpose = if purpose.is_empty() {
+        DEFAULT_PURPOSE
+    } else {
+        purpose
+    };
+    let purpose = PURPOSES
+        .iter()
+        .find(|(k, _)| *k == purpose)
+        .map_or(purpose, |(_, v)| v);
+    let mut subject = json!({});
+    if !who.anonymous_id.is_empty() {
+        subject["propertyIdScoped"] = json!(who.anonymous_id);
+    }
     if !who.account_id.is_empty() {
         subject["accountId"] = json!(who.account_id);
     }
@@ -369,6 +547,9 @@ fn envelope(id: &str, name: &str, props: &Props, who: &Subject, purpose: &str, i
     });
     if !props.is_empty() {
         env["attributes"] = Value::Object(props.clone());
+    }
+    if let Some(t) = valid_traceparent(traceparent) {
+        env["traceparent"] = json!(t);
     }
     env
 }
@@ -441,7 +622,11 @@ impl Client {
 
     fn allowed(&self, p: &str) -> bool {
         let p = if p.is_empty() { DEFAULT_PURPOSE } else { p };
-        self.consent.lock().unwrap().as_ref().is_some_and(|s| s.contains(p))
+        self.consent
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.contains(p))
     }
 
     fn token(&self) -> Result<String> {
@@ -461,10 +646,18 @@ impl Client {
         ]);
         let res = match res {
             Ok(r) => r,
-            Err(ureq::Error::Status(status, _)) => return Err(Error::Http { status, body: "token request failed".into() }),
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(Error::Http {
+                    status,
+                    body: "token request failed".into(),
+                    retry_after: None,
+                })
+            }
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
-        let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let raw = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
         let j: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
         let t = j["access_token"].as_str().unwrap_or_default().to_string();
         let exp = Instant::now() + Duration::from_secs(j["expires_in"].as_u64().unwrap_or(0));
@@ -472,13 +665,23 @@ impl Client {
         Ok(t)
     }
 
-    fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String)> {
+    fn once(
+        &self,
+        method: &str,
+        path: &str,
+        payload: Option<&str>,
+        idem: &str,
+        extra: Duration,
+    ) -> Result<(u16, String, Option<u64>)> {
         let url = if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
             format!("{}{}", self.o.base_url, path)
         };
         let mut req = self.authorize(self.agent.request(method, &url))?;
+        if !extra.is_zero() {
+            req = req.timeout(self.o.timeout + extra);
+        }
         if !idem.is_empty() {
             req = req.set("idempotency-key", idem);
         }
@@ -491,33 +694,63 @@ impl Client {
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
         let status = res.status();
-        let body = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
-        Ok((status, body))
+        let retry_after = res
+            .header("retry-after")
+            .and_then(|v| v.trim().parse().ok());
+        let body = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
+        Ok((status, body, retry_after))
     }
 
     fn authorize(&self, req: ureq::Request) -> Result<ureq::Request> {
         Ok(if self.o.property_id.is_empty() {
             req.set("authorization", &format!("Bearer {}", self.token()?))
         } else {
-            req.set("x-bivrotha-property", &self.o.property_id).set("x-bivrotha-secret", &self.o.api_key)
+            req.set("x-bivrotha-property", &self.o.property_id)
+                .set("x-bivrotha-secret", &self.o.api_key)
         })
     }
 
-    fn send(&self, method: &str, path: &str, body: Option<&Value>, idem: &str) -> Result<Option<Value>> {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        idem: &str,
+    ) -> Result<Option<Value>> {
+        self.send_for(method, path, body, idem, Duration::ZERO)
+    }
+
+    /// [`Client::send`] with `extra` request time on top of the client timeout (a waiting write).
+    fn send_for(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        idem: &str,
+        extra: Duration,
+    ) -> Result<Option<Value>> {
         let payload = body.map(Value::to_string);
         let mut attempt = 0;
         loop {
             let last = attempt >= self.o.max_retries;
             let mut wait = 0;
-            match self.once(method, path, payload.as_deref(), idem) {
-                Ok((s, raw)) if s < 300 => {
+            match self.once(method, path, payload.as_deref(), idem, extra) {
+                Ok((s, raw, _)) if s < 300 => {
                     if s == 204 || raw.is_empty() {
                         return Ok(None);
                     }
-                    return serde_json::from_str(&raw).map(Some).map_err(|e| Error::Transport(e.to_string()));
+                    return serde_json::from_str(&raw)
+                        .map(Some)
+                        .map_err(|e| Error::Transport(e.to_string()));
                 }
-                Ok((status, body)) => {
-                    let e = Error::Http { status, body };
+                Ok((status, body, retry_after)) => {
+                    let e = Error::Http {
+                        status,
+                        body,
+                        retry_after,
+                    };
                     if !e.retryable() || last {
                         return Err(e);
                     }
@@ -538,27 +771,123 @@ impl Client {
             return Ok(false);
         }
         let id = uuid_v7();
-        self.deliver(routes::EVENTS, envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]), &id)?;
+        self.deliver(
+            routes::EVENTS,
+            envelope(
+                &id,
+                &e.name,
+                &e.props,
+                &e.subject,
+                &e.purpose,
+                vec![],
+                &self.trace(&e.traceparent),
+            ),
+            &id,
+        )?;
         Ok(true)
+    }
+
+    /// The event's own valid traceparent, else the client's, else empty.
+    fn trace(&self, own: &str) -> String {
+        pick_traceparent(&[own, &self.o.traceparent]).unwrap_or_default()
+    }
+
+    /// Tracks one event and waits until the edge has processed it (`POST /v1/events?wait=processed`,
+    /// EV-19): the answer is the event's fate, not just "queued". `timeout_ms` is how long the edge
+    /// may wait (`None`/0 = its default, 2 s); the request gets that much extra time on top of the
+    /// client timeout. The write is sent now and never queued offline. `Ok(None)` (nothing on the
+    /// wire) when the purpose is not consented. `reached` false with `skipped` `busy` means the
+    /// edge was full and did not wait; the event was still accepted.
+    pub fn wait_processed(
+        &self,
+        e: &Event,
+        timeout_ms: Option<u64>,
+    ) -> Result<Option<WaitedWrite>> {
+        if !self.allowed(&e.purpose) {
+            return Ok(None);
+        }
+        let id = uuid_v7();
+        let body = envelope(
+            &id,
+            &e.name,
+            &e.props,
+            &e.subject,
+            &e.purpose,
+            vec![],
+            &self.trace(&e.traceparent),
+        );
+        let wait_ms = timeout_ms.filter(|t| *t > 0);
+        let path = match wait_ms {
+            Some(t) => format!("{}?wait=processed&timeoutMs={t}", routes::EVENTS),
+            None => format!("{}?wait=processed", routes::EVENTS),
+        };
+        let extra = Duration::from_millis(wait_ms.unwrap_or(2000));
+        let raw = self
+            .send_for("POST", &path, Some(&body), &id, extra)?
+            .unwrap_or(Value::Null);
+        let receipts = Receipts::from_value(&raw);
+        let w = receipts.wait.clone().unwrap_or_default();
+        Ok(Some(WaitedWrite {
+            fate: receipts.events.first().and_then(|r| r.fate.clone()),
+            reached: w.reached,
+            waited_ms: w.waited_ms,
+            skipped: Some(w.skipped).filter(|s| !s.is_empty()),
+            receipts,
+        }))
     }
 
     /// Sends only consented events and returns how many.
     pub fn batch(&self, events: &[Event]) -> Result<usize> {
+        Ok(self.batch_with(events, None)?.sent)
+    }
+
+    /// [`Client::batch`] with fields the events share sent once in `defaults` (EV-20), and the edge's
+    /// receipts back: `replayed` (the whole batch was a retry that already landed) and
+    /// `payload_mismatches` (duplicates whose body differs from the first one), per event
+    /// `duplicate_of`, `first_received_at` and `payload_matches`.
+    pub fn batch_with(
+        &self,
+        events: &[Event],
+        defaults: Option<&BatchDefaults>,
+    ) -> Result<BatchResult> {
         let items: Vec<Value> = events
             .iter()
             .filter(|e| self.allowed(&e.purpose))
-            .map(|e| envelope(&uuid_v7(), &e.name, &e.props, &e.subject, &e.purpose, vec![]))
+            .map(|e| {
+                envelope(
+                    &uuid_v7(),
+                    &e.name,
+                    &e.props,
+                    &e.subject,
+                    &e.purpose,
+                    vec![],
+                    &self.trace(&e.traceparent),
+                )
+            })
             .collect();
         if items.is_empty() {
-            return Ok(0);
+            return Ok(BatchResult::default());
         }
-        let n = items.len();
-        self.deliver(routes::BATCH, json!({"events": items}), &uuid_v7())?;
-        Ok(n)
+        let sent = items.len();
+        let mut body = json!({"events": items});
+        if let Some(d) = defaults {
+            body["defaults"] = d.to_wire();
+        }
+        let raw = self.deliver(routes::BATCH, body, &uuid_v7())?;
+        Ok(BatchResult {
+            sent,
+            receipts: raw.as_ref().map(Receipts::from_value).unwrap_or_default(),
+        })
     }
 
     /// Sends the normalised raw contact over TLS; the edge tokenises it.
-    pub fn identify(&self, who: &Subject, contact: Option<&Contact>, traits: &Props, purpose: &str) -> Result<bool> {
+    pub fn identify(
+        &self,
+        who: &Subject,
+        contact: Option<&Contact>,
+        traits: &Props,
+        purpose: &str,
+    ) -> Result<bool> {
         if !self.allowed(purpose) {
             return Ok(false);
         }
@@ -572,46 +901,78 @@ impl Client {
             }
         }
         let id = uuid_v7();
-        self.deliver(routes::IDENTIFY, envelope(&id, "identify", traits, who, purpose, ids), &id)?;
+        self.deliver(
+            routes::IDENTIFY,
+            envelope(&id, "identify", traits, who, purpose, ids, &self.trace("")),
+            &id,
+        )?;
         Ok(true)
+    }
+
+    /// Stored consent of the person `subject` belongs to (`GET /v1/consent/{subject}`): answers
+    /// recorded on any linked id count; per scope the newest answer wins and a denial wins a tie.
+    /// Returns `{subject, ids, found, purposes, denied, answers, receipts}`.
+    pub fn consent(&self, subject: &str) -> Result<Value> {
+        Ok(self
+            .send("GET", &subject_path(routes::CONSENT, subject), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Withdraws purposes for `subject`: collection stops and derived data is dropped.
     pub fn revoke(&self, subject: &str, o: &RevokeOptions) -> Result<Value> {
         let mut body = json!({"subject": subject});
         if !o.purposes.is_empty() {
-            let ps: Vec<&str> = o.purposes.iter().map(|p| {
-                PURPOSES.iter().find(|(k, _)| *k == p.as_str()).map_or(p.as_str(), |(_, w)| w)
-            }).collect();
+            let ps: Vec<&str> = o
+                .purposes
+                .iter()
+                .map(|p| {
+                    PURPOSES
+                        .iter()
+                        .find(|(k, _)| *k == p.as_str())
+                        .map_or(p.as_str(), |(_, w)| w)
+                })
+                .collect();
             body["purposes"] = json!(ps);
         }
         if o.erase {
             body["erase"] = json!(true);
         }
-        Ok(self.send("POST", routes::CONSENT_REVOKE, Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::CONSENT_REVOKE, Some(&body), &uuid_v7())?
+            .unwrap_or(Value::Null))
     }
 
     fn outbox_file(&self) -> Option<PathBuf> {
-        self.o.offline_dir.as_ref().map(|d| d.join("bivrotha-outbox.jsonl"))
+        self.o
+            .offline_dir
+            .as_ref()
+            .map(|d| d.join("bivrotha-outbox.jsonl"))
     }
 
     /// POST with retries; with `offline_dir` a transient failure is kept on disk (with its
     /// idempotency key, so a replay never double-counts) instead of returned.
-    fn deliver(&self, path: &str, body: Value, idem: &str) -> Result<()> {
+    /// Returns the edge's answer; `None` when it had no body or the send waits in the outbox.
+    fn deliver(&self, path: &str, body: Value, idem: &str) -> Result<Option<Value>> {
         match self.send("POST", path, Some(&body), idem) {
-            Ok(_) => {
+            Ok(r) => {
                 if self.o.offline_dir.is_some() {
                     let _ = self.flush_offline();
                 }
-                Ok(())
+                Ok(r)
             }
             Err(e) => {
-                let Some(file) = self.outbox_file().filter(|_| transient(&e)) else { return Err(e) };
+                let Some(file) = self.outbox_file().filter(|_| transient(&e)) else {
+                    return Err(e);
+                };
                 let _g = self.outbox.lock().unwrap();
                 let line = json!({"path": path, "body": body, "idem": idem}).to_string();
                 use std::io::Write;
-                std::fs::OpenOptions::new().create(true).append(true).open(&file)
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file)
                     .and_then(|mut f| writeln!(f, "{line}"))
+                    .map(|_| None)
                     .map_err(|_| e)
             }
         }
@@ -620,14 +981,25 @@ impl Client {
     /// Replays the offline outbox in order; stops at the first transient failure. A permanent 4xx
     /// drops that entry. Returns how many entries are still waiting.
     pub fn flush_offline(&self) -> Result<usize> {
-        let Some(file) = self.outbox_file() else { return Ok(0) };
+        let Some(file) = self.outbox_file() else {
+            return Ok(0);
+        };
         let _g = self.outbox.lock().unwrap();
-        let Ok(raw) = std::fs::read_to_string(&file) else { return Ok(0) };
+        let Ok(raw) = std::fs::read_to_string(&file) else {
+            return Ok(0);
+        };
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         let mut left: &[&str] = &[];
         for (i, line) in lines.iter().enumerate() {
-            let Ok(it) = serde_json::from_str::<Value>(line) else { continue };
-            let r = self.send("POST", it["path"].as_str().unwrap_or(""), Some(&it["body"]), it["idem"].as_str().unwrap_or(""));
+            let Ok(it) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let r = self.send(
+                "POST",
+                it["path"].as_str().unwrap_or(""),
+                Some(&it["body"]),
+                it["idem"].as_str().unwrap_or(""),
+            );
             if let Err(e) = r {
                 if transient(&e) {
                     left = &lines[i..];
@@ -637,7 +1009,8 @@ impl Client {
         }
         let tmp = file.with_extension("jsonl.tmp");
         let body: String = left.iter().map(|l| format!("{l}\n")).collect();
-        std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &file))
+        std::fs::write(&tmp, body)
+            .and_then(|_| std::fs::rename(&tmp, &file))
             .map_err(|e| Error::Transport(e.to_string()))?;
         Ok(left.len())
     }
@@ -645,14 +1018,22 @@ impl Client {
     /// Fetches the flag document now (conditional on the last ETag).
     pub fn refresh_flags(&self) -> Result<()> {
         let cur = self.flags.lock().unwrap().clone();
-        let mut req = self.authorize(self.agent.get(&format!("{}{}", self.o.base_url, routes::FLAGS)))?;
+        let mut req = self.authorize(self.agent.get(&format!(
+            "{}{}",
+            self.o.base_url,
+            routes::FLAGS
+        )))?;
         if let Some(c) = cur.as_ref().filter(|c| !c.etag.is_empty()) {
             req = req.set("if-none-match", &c.etag);
         }
         let res = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(status, r)) => {
-                return Err(Error::Http { status, body: r.into_string().unwrap_or_default() })
+                return Err(Error::Http {
+                    status,
+                    body: r.into_string().unwrap_or_default(),
+                    retry_after: None,
+                })
             }
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
@@ -664,24 +1045,46 @@ impl Client {
             }
         }
         let etag = res.header("etag").unwrap_or("").to_string();
-        let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let raw = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
         let doc: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
-        let flags = doc["flags"].as_array().into_iter().flatten()
+        let flags = doc["flags"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|f| Some((f["key"].as_str()?.to_string(), f.clone())))
             .collect();
         let env = doc["environment"].as_str().map(str::to_string);
-        *self.flags.lock().unwrap() = Some(FlagCache { flags, env, etag, at: Instant::now() });
+        *self.flags.lock().unwrap() = Some(FlagCache {
+            flags,
+            env,
+            etag,
+            at: Instant::now(),
+        });
         Ok(())
     }
 
     /// Evaluates `key` locally for `subject` (the account id once known, so the variant is the
     /// same on every device). Without the personalization purpose or for an unknown flag: the
     /// fallback. One `$exposure` event is tracked per subject, flag and variant.
-    pub fn flag_decision(&self, key: &str, subject: &str, segments: &[&str], traits: &Props, fallback: &str) -> Decision {
+    pub fn flag_decision(
+        &self,
+        key: &str,
+        subject: &str,
+        segments: &[&str],
+        traits: &Props,
+        fallback: &str,
+    ) -> Decision {
         if !self.allowed("personalization") {
             return Decision::miss(fallback, "no_consent");
         }
-        let stale = self.flags.lock().unwrap().as_ref().map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
+        let stale = self
+            .flags
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
         if stale && self.refresh_flags().is_err() && self.flags.lock().unwrap().is_none() {
             return Decision::miss(fallback, "unknown_flag");
         }
@@ -690,9 +1093,18 @@ impl Client {
             let c = g.as_ref().expect("loaded above");
             (c.flags.get(key).cloned(), c.env.clone())
         };
-        let Some(flag) = flag else { return Decision::miss(fallback, "unknown_flag") };
-        let env = if self.o.environment.is_empty() { env } else { Some(self.o.environment.clone()) };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let Some(flag) = flag else {
+            return Decision::miss(fallback, "unknown_flag");
+        };
+        let env = if self.o.environment.is_empty() {
+            env
+        } else {
+            Some(self.o.environment.clone())
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let ctx = json!({
             "subject": subject, "personalization": true, "segments": segments, "traits": traits,
             "environment": env, "now": now,
@@ -707,7 +1119,8 @@ impl Client {
 
     /// The variant key; see [`Client::flag_decision`].
     pub fn flag(&self, key: &str, subject: &str) -> String {
-        self.flag_decision(key, subject, &[], &Props::new(), "control").variant
+        self.flag_decision(key, subject, &[], &Props::new(), "control")
+            .variant
     }
 
     fn expose(&self, key: &str, variant: &str, subject: &str) {
@@ -724,9 +1137,18 @@ impl Client {
         let mut props = Props::new();
         props.insert("flag".into(), json!(key));
         props.insert("variant".into(), json!(variant));
-        let who = Subject { anonymous_id: subject.into(), ..Default::default() };
+        let who = Subject {
+            anonymous_id: subject.into(),
+            ..Default::default()
+        };
         // An exposure failure must never break the caller's request.
-        let _ = self.track(&Event { name: "$exposure".into(), props, subject: who, purpose: String::new() });
+        let _ = self.track(&Event {
+            name: "$exposure".into(),
+            props,
+            subject: who,
+            purpose: String::new(),
+            traceparent: String::new(),
+        });
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {
@@ -750,9 +1172,16 @@ impl Client {
         keys: &[&str],
         explain: bool,
     ) -> Result<Value> {
-        let purpose = if purpose.is_empty() { "personalization" } else { purpose };
-        let mut path =
-            format!("{}?purpose={}", subject_path(routes::PROFILE, subject), pct(purpose));
+        let purpose = if purpose.is_empty() {
+            "personalization"
+        } else {
+            purpose
+        };
+        let mut path = format!(
+            "{}?purpose={}",
+            subject_path(routes::PROFILE, subject),
+            pct(purpose)
+        );
         if !include.is_empty() {
             path += &format!("&include={}", pct(&include.join(",")));
         }
@@ -805,6 +1234,62 @@ impl Client {
         self.send("POST", routes::ALIAS, Some(&body), "")
     }
 
+    /// Joins many anonymous ids to accounts (`POST /v1/alias/batch`), 1000 pairs per request: longer
+    /// lists are sent in chunks and the answers joined, `index` counting over the whole list. Each
+    /// pair is answered on its own, so a conflict in one never fails the others. Load the aliases
+    /// first, then import the history, so imported events land on the account profiles. With
+    /// `dry_run` nothing is changed and each row says what would happen. Needs personalization
+    /// consent like [`Client::alias`] (`purpose` empty = `personalization`): `Ok(None)` and nothing
+    /// sent without it.
+    pub fn alias_batch(
+        &self,
+        pairs: &[AliasPair],
+        dry_run: bool,
+        purpose: &str,
+    ) -> Result<Option<AliasBatchResult>> {
+        if !self.allowed(if purpose.is_empty() {
+            "personalization"
+        } else {
+            purpose
+        }) {
+            return Ok(None);
+        }
+        let mut out = AliasBatchResult {
+            dry_run,
+            counts: alias::ALIAS_STATUSES
+                .iter()
+                .map(|k| (k.to_string(), 0))
+                .collect(),
+            ..Default::default()
+        };
+        for (n, chunk) in pairs.chunks(1000).enumerate() {
+            let items: Vec<Value> = chunk
+                .iter()
+                .map(|p| {
+                    let mut o = json!({"anonymousId": p.anonymous_id, "accountId": p.account_id});
+                    if !p.observed_at.is_empty() {
+                        o["observedAt"] = json!(p.observed_at);
+                    }
+                    o
+                })
+                .collect();
+            let mut body = json!({ "pairs": items });
+            if dry_run {
+                body["dryRun"] = json!(true);
+            }
+            let r = self
+                .send("POST", routes::ALIAS_BATCH, Some(&body), "")?
+                .unwrap_or(Value::Null);
+            for row in r["results"].as_array().into_iter().flatten() {
+                out.results.push(AliasBatchRow::from_value(row, n * 1000));
+            }
+            for (k, v) in r["counts"].as_object().into_iter().flatten() {
+                *out.counts.entry(k.clone()).or_insert(0) += v.as_u64().unwrap_or(0);
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// Did it arrive: `{event: {id, status, reason, ...}}`.
     pub fn event_fate(&self, event_id: &str) -> Result<Value> {
         let path = routes::EVENT_FATE.replace("{id}", &pct(event_id));
@@ -819,7 +1304,11 @@ impl Client {
         limit: Option<u32>,
     ) -> Result<Value> {
         let lim = limit.map(|l| l.to_string());
-        let q = query(&[("status", status), ("subject", subject), ("limit", lim.as_deref())]);
+        let q = query(&[
+            ("status", status),
+            ("subject", subject),
+            ("limit", lim.as_deref()),
+        ]);
         let path = if q.is_empty() {
             routes::EVENTS.to_string()
         } else {
@@ -862,7 +1351,11 @@ impl Client {
         let mut after = after.map(str::to_string);
         let mut backoff = 1000u64;
         while !stop() {
-            let q = query(&[("after", after.as_deref()), ("subject", subject), ("names", names)]);
+            let q = query(&[
+                ("after", after.as_deref()),
+                ("subject", subject),
+                ("names", names),
+            ]);
             let url = format!("{}{}?{q}", self.o.base_url, routes::PROFILE_CHANGES_STREAM);
             let req = self
                 .authorize(self.agent.get(&url))?
@@ -872,7 +1365,11 @@ impl Client {
                 Err(ureq::Error::Status(status, r))
                     if (400..500).contains(&status) && status != 429 =>
                 {
-                    return Err(Error::Http { status, body: r.into_string().unwrap_or_default() });
+                    return Err(Error::Http {
+                        status,
+                        body: r.into_string().unwrap_or_default(),
+                        retry_after: None,
+                    });
                 }
                 Ok(r) if r.status() == 200 => {
                     let mut reader = r.into_reader();
@@ -887,7 +1384,9 @@ impl Client {
                             if ev.event != "change" {
                                 continue;
                             }
-                            let Ok(ch) = serde_json::from_str::<Value>(&ev.data) else { continue };
+                            let Ok(ch) = serde_json::from_str::<Value>(&ev.data) else {
+                                continue;
+                            };
                             after = Some(if ev.id.is_empty() {
                                 let id = &ch["id"];
                                 id.as_str().map_or_else(|| id.to_string(), str::to_string)
@@ -921,12 +1420,17 @@ impl Client {
         if let Some(t) = ttl_seconds {
             body["ttlSeconds"] = json!(t);
         }
-        Ok(self.send("POST", routes::VISITOR_TOKENS, Some(&body), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::VISITOR_TOKENS, Some(&body), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Who or what set each preference value (stated, inferred or network), newest first.
     pub fn preference_history(&self, subject: &str, limit: u32) -> Result<Value> {
-        let path = format!("{}?limit={limit}", subject_path(routes::PREFERENCE_HISTORY, subject));
+        let path = format!(
+            "{}?limit={limit}",
+            subject_path(routes::PREFERENCE_HISTORY, subject)
+        );
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
@@ -934,7 +1438,9 @@ impl Client {
     /// `removeMembers` (members are `{subject, role}`). Traits merge; `members` replaces the list.
     pub fn set_group(&self, group_id: &str, update: &Value) -> Result<Value> {
         let path = routes::GROUP.replace("{group}", &pct(group_id));
-        Ok(self.send("PUT", &path, Some(update), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("PUT", &path, Some(update), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// The group rolled up from its members' consent-gated documents (default purpose analytics).
@@ -968,7 +1474,9 @@ impl Client {
     /// `candidates`: `[{"id", "brand", "size", "category", "price" (number or {"amount", "currency"})}]`;
     /// the response's `removed` lists `{"id", "reason"}` for candidates left out.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
-        Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::RECOMMEND, Some(req), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// What visitors like this one went on to do (POST /v1/lookalike, docs/lookalikes.md): aggregates
@@ -980,7 +1488,9 @@ impl Client {
         if let Some(c) = context.filter(|c| !c.is_null()) {
             body.insert("context".into(), c.clone());
         }
-        Ok(self.send("POST", routes::LOOKALIKE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::LOOKALIKE, Some(&Value::Object(body)), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Similarity to a seed (segment, audience, list, `best_customers`): `{score, percentile}`.
@@ -992,14 +1502,32 @@ impl Client {
         let mut body = Map::new();
         body.insert("seed".into(), Value::from(seed));
         body.extend(lookalike_body(options));
-        Ok(self.send("POST", routes::LOOKALIKE_SCORE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "POST",
+                routes::LOOKALIKE_SCORE,
+                Some(&Value::Object(body)),
+                "",
+            )?
+            .unwrap_or(Value::Null))
     }
 
     // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
     fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
-        let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
+        let base = self
+            .o
+            .token_url
+            .split("/api/oauth/token")
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
         let org = [("orgId", Some(self.o.org.as_str()))]; // orgId first, like the py SDK
-        let present: Vec<_> = org.iter().chain(q).copied().filter(|(_, v)| v.is_some_and(|v| !v.is_empty())).collect();
+        let present: Vec<_> = org
+            .iter()
+            .chain(q)
+            .copied()
+            .filter(|(_, v)| v.is_some_and(|v| !v.is_empty()))
+            .collect();
         let qs = query(&present);
         if qs.is_empty() {
             format!("{base}/api/v1{path}")
@@ -1012,36 +1540,54 @@ impl Client {
     /// `limit`, `cursor`.
     pub fn aspects(&self, query: &[(&str, &str)]) -> Result<Value> {
         let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
-        Ok(self.send("GET", &self.mgmt("/aspects", &q), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/aspects", &q), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Every aspect matching `query` (any `cursor` is ignored), fetched page by page as you iterate.
     pub fn aspects_all(&self, query: &[(&str, &str)]) -> Pages<'_> {
-        let q: Vec<_> = query.iter().copied().filter(|(k, _)| *k != "cursor").collect();
+        let q: Vec<_> = query
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != "cursor")
+            .collect();
         self.paginate("/aspects", &q)
     }
 
     /// GET /aspects/{key} with `relations` and `graph`; `depth` 1 or 2 (None = server default).
     pub fn aspect(&self, key: &str, depth: Option<u8>) -> Result<Value> {
         let d = depth.map(|d| d.to_string());
-        let url = self.mgmt(&format!("/aspects/{}", pct(key)), &[("depth", d.as_deref())]);
+        let url = self.mgmt(
+            &format!("/aspects/{}", pct(key)),
+            &[("depth", d.as_deref())],
+        );
         Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
     }
 
     /// GET /aspects/domains: `{items: [{domain, scope, aspects}]}`.
     pub fn aspect_domains(&self) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/aspects/domains", &[]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/aspects/domains", &[]), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// PUT /aspects/{key}/override with `{disabled?, label?, purposes?, explicitConsent?}` (null clears a field).
     pub fn set_aspect_override(&self, key: &str, over: &Value) -> Result<Value> {
         let url = self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]);
-        Ok(self.send("PUT", &url, Some(over), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("PUT", &url, Some(over), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// DELETE /aspects/{key}/override: back to the standard aspect.
     pub fn clear_aspect_override(&self, key: &str) -> Result<()> {
-        self.send("DELETE", &self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]), None, "")?;
+        self.send(
+            "DELETE",
+            &self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]),
+            None,
+            "",
+        )?;
         Ok(())
     }
 
@@ -1051,16 +1597,40 @@ impl Client {
         Pages {
             client: self,
             path: path.to_string(),
-            query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            query: query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             cursor: None,
             buf: Default::default(),
             done: false,
         }
     }
 
+    /// The management jobs API: every long-running operation reports its status here.
+    pub fn jobs(&self) -> Jobs<'_> {
+        Jobs { client: self }
+    }
+
+    /// GET /consent/tombstones: the erasure tombstone of a subject.
+    pub fn tombstone(&self, subject: &str) -> Result<Value> {
+        let url = self.mgmt("/consent/tombstones", &[("subject", Some(subject))]);
+        Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// DELETE /consent/tombstones: lifts a subject's tombstone, with a reason.
+    pub fn lift_tombstone(&self, subject: &str, reason: &str) -> Result<Value> {
+        let url = self.mgmt("/consent/tombstones", &[("subject", Some(subject))]);
+        Ok(self
+            .send("DELETE", &url, Some(&json!({"reason": reason})), "")?
+            .unwrap_or(Value::Null))
+    }
+
     /// GET /billing, including `devLookups {used, limit}`.
     pub fn billing(&self) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/billing", &[]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/billing", &[]), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// POST /schemas/vocabulary (`version` None = "v1"); `merge` also adds the vocabulary's missing
@@ -1068,7 +1638,10 @@ impl Client {
     pub fn install_vocabulary(&self, version: Option<&str>, merge: bool) -> Result<Value> {
         let url = self.mgmt(
             "/schemas/vocabulary",
-            &[("version", Some(version.unwrap_or("v1"))), ("merge", merge.then_some("true"))],
+            &[
+                ("version", Some(version.unwrap_or("v1"))),
+                ("merge", merge.then_some("true")),
+            ],
         );
         Ok(self.send("POST", &url, None, "")?.unwrap_or(Value::Null))
     }
@@ -1098,11 +1671,19 @@ impl Client {
                 ("dryRun", dry_run.then_some("true")),
             ],
         );
-        Ok(self.send("DELETE", &url, None, &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send("DELETE", &url, None, &uuid_v7())?
+            .unwrap_or(Value::Null))
     }
 
     /// POST /events/refunds: full refund when `amount` (a decimal string) is `None`.
-    pub fn refund(&self, event_id: &str, reason: &str, amount: Option<&str>, currency: Option<&str>) -> Result<Value> {
+    pub fn refund(
+        &self,
+        event_id: &str,
+        reason: &str,
+        amount: Option<&str>,
+        currency: Option<&str>,
+    ) -> Result<Value> {
         let mut body = json!({"eventId": event_id, "reason": reason});
         if let Some(a) = amount {
             body["amount"] = json!(a);
@@ -1110,12 +1691,26 @@ impl Client {
         if let Some(c) = currency {
             body["currency"] = json!(c);
         }
-        Ok(self.send("POST", &self.mgmt("/events/refunds", &[]), Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "POST",
+                &self.mgmt("/events/refunds", &[]),
+                Some(&body),
+                &uuid_v7(),
+            )?
+            .unwrap_or(Value::Null))
     }
 
     /// GET /events/refunds, optionally for one purchase.
     pub fn refunds(&self, event_id: Option<&str>) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/events/refunds", &[("eventId", event_id)]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "GET",
+                &self.mgmt("/events/refunds", &[("eventId", event_id)]),
+                None,
+                "",
+            )?
+            .unwrap_or(Value::Null))
     }
 
     /// PUT /catalogs/items in chunks of 1000. `mode` "replace" over more than one chunk uses a replace
@@ -1126,7 +1721,12 @@ impl Client {
         }
         let url = self.mgmt("/catalogs/items", &[]);
         let rid = if mode == "replace" && items.len() > 1000 {
-            let r = self.send("POST", &self.mgmt("/catalogs/items/replace", &[]), Some(&json!({"catalog": catalog})), &uuid_v7())?;
+            let r = self.send(
+                "POST",
+                &self.mgmt("/catalogs/items/replace", &[]),
+                Some(&json!({"catalog": catalog})),
+                &uuid_v7(),
+            )?;
             r.and_then(|v| v["replaceId"].as_str().map(String::from))
         } else {
             None
@@ -1138,7 +1738,9 @@ impl Client {
                 if let Some(r) = &rid {
                     body["replaceId"] = json!(r);
                 }
-                let r = self.send("PUT", &url, Some(&body), &uuid_v7())?.unwrap_or(Value::Null);
+                let r = self
+                    .send("PUT", &url, Some(&body), &uuid_v7())?
+                    .unwrap_or(Value::Null);
                 upserted += r["upserted"].as_u64().unwrap_or(0);
                 if !r["deleted"].is_null() {
                     deleted = r["deleted"].clone();
@@ -1161,7 +1763,12 @@ impl Client {
         };
         run().map_err(|e| {
             if let Some(r) = &rid {
-                let _ = self.send("DELETE", &self.mgmt("/catalogs/items/replace", &[("replaceId", Some(r))]), None, "");
+                let _ = self.send(
+                    "DELETE",
+                    &self.mgmt("/catalogs/items/replace", &[("replaceId", Some(r))]),
+                    None,
+                    "",
+                );
             }
             e
         })
@@ -1176,11 +1783,16 @@ mod env_tests {
     #[test]
     fn new_names_win_over_net() {
         let m = |p: &[(&str, &str)]| {
-            let h: HashMap<String, String> =
-                p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let h: HashMap<String, String> = p
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             move |k: &str| h.get(k).cloned()
         };
-        assert_eq!(env_default_with("ORG", m(&[("NET_ORG", "old")])).as_deref(), Some("old"));
+        assert_eq!(
+            env_default_with("ORG", m(&[("NET_ORG", "old")])).as_deref(),
+            Some("old")
+        );
         let both = m(&[("NET_ORG", "old"), ("BIVROTHA_ORG", "new")]);
         assert_eq!(env_default_with("ORG", both).as_deref(), Some("new"));
         let legacy = m(&[("NET_API_TOKEN", "legacy")]);
@@ -1218,6 +1830,11 @@ mod tests {
 fn lookalike_body(options: Option<&Value>) -> Map<String, Value> {
     options
         .and_then(Value::as_object)
-        .map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
+        .map(|o| {
+            o.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
