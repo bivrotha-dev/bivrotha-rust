@@ -378,6 +378,15 @@ fn env_default_with(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<
     keys.iter().filter_map(|k| get(k)).find(|v| !v.is_empty())
 }
 
+/// Credential kind by prefix (DX-11): a server SDK takes a `bvk_` secret key. The text never holds the key.
+pub fn api_key_warning(api_key: &str) -> Option<&'static str> {
+    if api_key.is_empty() || api_key.starts_with("bvk_") {
+        None
+    } else {
+        Some("api_key: expected a bvk_ secret key")
+    }
+}
+
 impl Client {
     /// Unset `base_url`, `api_key` and `property_id` come from `BIVROTHA_EDGE_URL`,
     /// `BIVROTHA_API_KEY` and `BIVROTHA_PROPERTY_ID` (`NET_*` still work).
@@ -396,6 +405,9 @@ impl Client {
         }
         if o.api_key.is_empty() && (o.client_id.is_empty() || o.client_secret.is_empty()) {
             return Err(Error::Config("api_key or client_id+client_secret required"));
+        }
+        if let Some(w) = api_key_warning(&o.api_key) {
+            eprintln!("bivrotha: {w}");
         }
         o.base_url = o.base_url.trim_end_matches('/').to_string();
         let agent = ureq::AgentBuilder::new().timeout(o.timeout).build();

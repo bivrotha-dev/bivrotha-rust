@@ -22,3 +22,12 @@ fn non_json_body() {
     assert!(e.retryable());
     assert_eq!(Error::Config("x").code(), None);
 }
+
+#[test]
+fn api_key_prefix_warning() {
+    use bivrotha::api_key_warning;
+    assert_eq!(api_key_warning("bvk_x"), None);
+    assert_eq!(api_key_warning(""), None);
+    assert_eq!(api_key_warning("bvp_x"), Some("api_key: expected a bvk_ secret key"));
+    assert!(!api_key_warning("bvp_topsecret").unwrap().contains("topsecret"));
+}
