@@ -50,12 +50,24 @@ fn serve(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Value>>>) {
             let mut body = vec![0; len];
             r.read_exact(&mut body).unwrap();
             let (status, resp) = if path == "/api/oauth/token" {
-                (200, r#"{"access_token":"jwt","expires_in":600}"#.to_string())
+                (
+                    200,
+                    r#"{"access_token":"jwt","expires_in":600}"#.to_string(),
+                )
             } else {
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                s.lock().unwrap().push(json!({"method": method, "path": path, "query": query, "body": body}));
+                s.lock()
+                    .unwrap()
+                    .push(json!({"method": method, "path": path, "query": query, "body": body}));
                 let (st, v) = replies.next().unwrap_or((500, Value::Null));
-                (st, if v.is_null() { String::new() } else { v.to_string() })
+                (
+                    st,
+                    if v.is_null() {
+                        String::new()
+                    } else {
+                        v.to_string()
+                    },
+                )
             };
             let _ = write!(conn, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp}", resp.len());
         }
@@ -74,7 +86,9 @@ fn section(name: &str) -> Vec<Value> {
 
 /// The recorded request in the edge cases' shape: {method, path, body}.
 fn edge_shape(seen: &[Value]) -> Vec<Value> {
-    seen.iter().map(|r| json!({"method": r["method"], "path": r["path"], "body": r["body"]})).collect()
+    seen.iter()
+        .map(|r| json!({"method": r["method"], "path": r["path"], "body": r["body"]}))
+        .collect()
 }
 
 #[test]
@@ -85,8 +99,17 @@ fn lookalike_conformance() {
             continue; // browser/mobile SDKs only
         }
         let status = c["status"].as_u64().unwrap_or(200) as u16;
-        let (url, seen) = serve(vec![(status, c.get("response").cloned().unwrap_or(Value::Null))]);
-        let cl = Client::new(Options { base_url: url, api_key: "k".into(), sleep: |_| {}, ..Default::default() }).unwrap();
+        let (url, seen) = serve(vec![(
+            status,
+            c.get("response").cloned().unwrap_or(Value::Null),
+        )]);
+        let cl = Client::new(Options {
+            base_url: url,
+            api_key: "k".into(),
+            sleep: |_| {},
+            ..Default::default()
+        })
+        .unwrap();
         let call = &c["call"];
         let opts = call.get("options");
         let res = if call["op"] == "lookalike" {
@@ -101,12 +124,23 @@ fn lookalike_conformance() {
         }
         if c["error"].is_object() {
             let e = res.expect_err(name);
-            assert_eq!(e.code().as_deref(), c["error"]["code"].as_str(), "{name}: code");
-            assert!(matches!(e, bivrotha::Error::Http { status: s, .. } if s as u64 == c["error"]["status"]), "{name}");
+            assert_eq!(
+                e.code().as_deref(),
+                c["error"]["code"].as_str(),
+                "{name}: code"
+            );
+            assert!(
+                matches!(e, bivrotha::Error::Http { status: s, .. } if s as u64 == c["error"]["status"]),
+                "{name}"
+            );
         } else {
             assert_eq!(res.unwrap(), c["result"], "{name}: result");
         }
-        assert_eq!(edge_shape(&seen.lock().unwrap()), vec![c["request"].clone()], "{name}: requests");
+        assert_eq!(
+            edge_shape(&seen.lock().unwrap()),
+            vec![c["request"].clone()],
+            "{name}: requests"
+        );
     }
 }
 
@@ -115,9 +149,23 @@ fn recommend_conformance() {
     for c in section("recommend") {
         let name = c["name"].as_str().unwrap();
         let (url, seen) = serve(vec![(200, c["response"].clone())]);
-        let cl = Client::new(Options { base_url: url, api_key: "k".into(), sleep: |_| {}, ..Default::default() }).unwrap();
-        assert_eq!(cl.recommend(&c["call"]["body"]).unwrap(), c["result"], "{name}: result");
-        assert_eq!(edge_shape(&seen.lock().unwrap()), vec![c["request"].clone()], "{name}: requests");
+        let cl = Client::new(Options {
+            base_url: url,
+            api_key: "k".into(),
+            sleep: |_| {},
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            cl.recommend(&c["call"]["body"]).unwrap(),
+            c["result"],
+            "{name}: result"
+        );
+        assert_eq!(
+            edge_shape(&seen.lock().unwrap()),
+            vec![c["request"].clone()],
+            "{name}: requests"
+        );
     }
 }
 
@@ -147,13 +195,27 @@ fn jobs_list_get_cancel_use_the_jobs_routes() {
         (200, json!({"id": "j/1", "status": "running"})),
         (200, json!({"id": "j1", "status": "cancelled"})),
     ]);
-    cl.jobs().list(&[("kind", "events.import"), ("status", "running"), ("limit", "10")]).unwrap();
+    cl.jobs()
+        .list(&[
+            ("kind", "events.import"),
+            ("status", "running"),
+            ("limit", "10"),
+        ])
+        .unwrap();
     cl.jobs().get("j/1").unwrap();
     assert_eq!(cl.jobs().cancel("j1").unwrap()["status"], "cancelled");
     let s = seen.lock().unwrap();
-    let at = |i: usize| (s[i]["method"].as_str().unwrap().to_string(), s[i]["path"].as_str().unwrap().to_string());
+    let at = |i: usize| {
+        (
+            s[i]["method"].as_str().unwrap().to_string(),
+            s[i]["path"].as_str().unwrap().to_string(),
+        )
+    };
     assert_eq!(at(0), ("GET".into(), "/api/v1/jobs".into()));
-    assert_eq!(s[0]["query"], json!({"orgId": "o1", "kind": "events.import", "status": "running", "limit": "10"}));
+    assert_eq!(
+        s[0]["query"],
+        json!({"orgId": "o1", "kind": "events.import", "status": "running", "limit": "10"})
+    );
     assert_eq!(at(1), ("GET".into(), "/api/v1/jobs/j%2F1".into()));
     assert_eq!(at(2), ("POST".into(), "/api/v1/jobs/j1/cancel".into()));
 }
@@ -163,9 +225,15 @@ fn jobs_wait_polls_until_the_job_has_ended() {
     let (cl, seen) = mgmt_client(vec![
         (200, json!({"id": "j1", "status": "queued"})),
         (200, json!({"id": "j1", "status": "running"})),
-        (200, json!({"id": "j1", "status": "succeeded", "result": {"rows": 3}})),
+        (
+            200,
+            json!({"id": "j1", "status": "succeeded", "result": {"rows": 3}}),
+        ),
     ]);
-    let job = cl.jobs().wait("j1", None, Some(std::time::Duration::from_millis(1))).unwrap();
+    let job = cl
+        .jobs()
+        .wait("j1", None, Some(std::time::Duration::from_millis(1)))
+        .unwrap();
     assert_eq!(job["status"], "succeeded");
     assert_eq!(job["result"]["rows"], 3);
     assert_eq!(seen.lock().unwrap().len(), 3);
@@ -173,10 +241,18 @@ fn jobs_wait_polls_until_the_job_has_ended() {
 
 #[test]
 fn jobs_wait_fails_with_job_wait_timeout_while_running() {
-    let (cl, _) = mgmt_client((0..50).map(|_| (200, json!({"id": "j1", "status": "running"}))).collect());
+    let (cl, _) = mgmt_client(
+        (0..50)
+            .map(|_| (200, json!({"id": "j1", "status": "running"})))
+            .collect(),
+    );
     let e = cl
         .jobs()
-        .wait("j1", Some(std::time::Duration::from_millis(0)), Some(std::time::Duration::from_millis(1)))
+        .wait(
+            "j1",
+            Some(std::time::Duration::from_millis(0)),
+            Some(std::time::Duration::from_millis(1)),
+        )
         .unwrap_err();
     assert_eq!(e.code().as_deref(), Some("job_wait_timeout"));
     assert!(matches!(e, bivrotha::Error::Http { status: 0, .. }));
@@ -187,7 +263,11 @@ fn management_conformance() {
     for c in section("management") {
         let name = c["name"].as_str().unwrap();
         let ex = c["exchanges"].as_array().unwrap();
-        let (url, seen) = serve(ex.iter().map(|e| (e["status"].as_u64().unwrap() as u16, e["response"].clone())).collect());
+        let (url, seen) = serve(
+            ex.iter()
+                .map(|e| (e["status"].as_u64().unwrap() as u16, e["response"].clone()))
+                .collect(),
+        );
         let cl = Client::new(Options {
             base_url: url.clone(),
             client_id: "i".into(),
@@ -198,26 +278,45 @@ fn management_conformance() {
         })
         .unwrap();
         let call = &c["call"];
-        let s = |k: &str| call[k].as_str().map(str::to_string).or_else(|| call[k].as_u64().map(|n| n.to_string()));
+        let s = |k: &str| {
+            call[k]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| call[k].as_u64().map(|n| n.to_string()))
+        };
         let keys = ["search", "domain", "sensitivity", "limit", "cursor"];
-        let owned: Vec<(&str, String)> = keys.iter().filter_map(|k| s(k).map(|v| (*k, v))).collect();
+        let owned: Vec<(&str, String)> =
+            keys.iter().filter_map(|k| s(k).map(|v| (*k, v))).collect();
         let q: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let key = s("key").unwrap_or_default();
         let res: bivrotha::Result<Value> = match call["op"].as_str().unwrap() {
             "aspects.list" => cl.aspects(&q),
-            "aspects.all" => cl.aspects_all(&q).collect::<bivrotha::Result<Vec<_>>>().map(Value::from),
+            "aspects.all" => cl
+                .aspects_all(&q)
+                .collect::<bivrotha::Result<Vec<_>>>()
+                .map(Value::from),
             "aspects.get" => cl.aspect(&key, call["depth"].as_u64().map(|d| d as u8)),
             "aspects.setOverride" => cl.set_aspect_override(&key, &call["override"]),
             "aspects.clearOverride" => cl.clear_aspect_override(&key).map(|_| Value::Null),
             "paginate" => {
-                let pq: Vec<(&str, &str)> =
-                    call["query"].as_object().unwrap().iter().map(|(k, v)| (k.as_str(), v.as_str().unwrap())).collect();
-                cl.paginate(call["path"].as_str().unwrap(), &pq).collect::<bivrotha::Result<Vec<_>>>().map(Value::from)
+                let pq: Vec<(&str, &str)> = call["query"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str().unwrap()))
+                    .collect();
+                cl.paginate(call["path"].as_str().unwrap(), &pq)
+                    .collect::<bivrotha::Result<Vec<_>>>()
+                    .map(Value::from)
             }
             "billing" => cl.billing(),
             "tombstone.get" => cl.tombstone(&key_of(call, "subject")),
-            "tombstone.lift" => cl.lift_tombstone(&key_of(call, "subject"), &key_of(call, "reason")),
-            "vocabulary.install" => cl.install_vocabulary(call["version"].as_str(), call["merge"] == true),
+            "tombstone.lift" => {
+                cl.lift_tombstone(&key_of(call, "subject"), &key_of(call, "reason"))
+            }
+            "vocabulary.install" => {
+                cl.install_vocabulary(call["version"].as_str(), call["merge"] == true)
+            }
             op => panic!("{name}: unknown op {op}"),
         };
         let got: Vec<Value> = seen.lock().unwrap().clone();
@@ -225,7 +324,11 @@ fn management_conformance() {
             .iter()
             .map(|e| {
                 let r = &e["request"];
-                let q = if r["query"].is_object() { r["query"].clone() } else { json!({}) };
+                let q = if r["query"].is_object() {
+                    r["query"].clone()
+                } else {
+                    json!({})
+                };
                 let body = r.get("body").cloned().unwrap_or(Value::Null);
                 json!({"method": r["method"], "path": r["path"], "query": q, "body": body})
             })
@@ -234,11 +337,26 @@ fn management_conformance() {
         if let Some(we) = c.get("error") {
             let e = res.expect_err(name);
             assert_eq!(e.code().as_deref(), we["code"].as_str(), "{name}: code");
-            assert!(matches!(e, bivrotha::Error::Http { status, .. } if status as u64 == we["status"]), "{name}");
-            assert_eq!(e.required_plan().as_deref(), we["requiredPlan"].as_str(), "{name}");
+            assert!(
+                matches!(e, bivrotha::Error::Http { status, .. } if status as u64 == we["status"]),
+                "{name}"
+            );
+            assert_eq!(
+                e.required_plan().as_deref(),
+                we["requiredPlan"].as_str(),
+                "{name}"
+            );
             assert_eq!(e.feature().as_deref(), we["feature"].as_str(), "{name}");
-            assert_eq!(e.is_invalid_cursor(), we["code"] == "invalid_cursor", "{name}");
-            assert_eq!(e.is_plan_upgrade_required(), we["code"] == "plan_upgrade_required", "{name}");
+            assert_eq!(
+                e.is_invalid_cursor(),
+                we["code"] == "invalid_cursor",
+                "{name}"
+            );
+            assert_eq!(
+                e.is_plan_upgrade_required(),
+                we["code"] == "plan_upgrade_required",
+                "{name}"
+            );
             continue;
         }
         assert_eq!(res.unwrap(), c["result"], "{name}: result");

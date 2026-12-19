@@ -17,7 +17,11 @@ fn parses_api_error_shape() {
 
 #[test]
 fn non_json_body() {
-    let e = Error::Http { status: 503, body: "down".into(), retry_after: None };
+    let e = Error::Http {
+        status: 503,
+        body: "down".into(),
+        retry_after: None,
+    };
     assert_eq!(e.code().as_deref(), Some("http_503"));
     assert_eq!(e.message().as_deref(), Some("down"));
     assert!(e.retryable());
@@ -34,5 +38,10 @@ fn erase_rate_limited_is_not_retryable_and_keeps_retry_after() {
     assert_eq!(e.code().as_deref(), Some("erase_rate_limited"));
     assert_eq!(e.retry_after(), Some(1800));
     assert!(!e.retryable());
-    assert!(Error::Http { status: 429, body: "{}".into(), retry_after: None }.retryable());
+    assert!(Error::Http {
+        status: 429,
+        body: "{}".into(),
+        retry_after: None
+    }
+    .retryable());
 }

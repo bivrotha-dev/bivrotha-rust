@@ -11,8 +11,8 @@ pub use flags::Decision;
 
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -102,7 +102,11 @@ impl Default for Options {
 pub enum Error {
     /// Non-retryable (or exhausted) HTTP failure.
     /// `retry_after` is the `Retry-After` header in seconds, when the server sent one.
-    Http { status: u16, body: String, retry_after: Option<u64> },
+    Http {
+        status: u16,
+        body: String,
+        retry_after: Option<u64>,
+    },
     Transport(String),
     Config(&'static str),
 }
@@ -132,7 +136,10 @@ impl Error {
 
     fn api_str(&self, key: &str) -> Option<String> {
         let (_, j) = self.api()?;
-        j.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+        j.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
     }
 
     /// The API error code (`invalid_request`, `plan_upgrade_required`, `server_only`, ...), or
@@ -142,7 +149,11 @@ impl Error {
         if self.fields().iter().any(|(_, r)| r == "invalid_cursor") {
             return Some("invalid_cursor".into());
         }
-        Some(self.api_str("error").or_else(|| self.api_str("code")).unwrap_or_else(|| format!("http_{status}")))
+        Some(
+            self.api_str("error")
+                .or_else(|| self.api_str("code"))
+                .unwrap_or_else(|| format!("http_{status}")),
+        )
     }
 
     /// The API message, else the first 500 bytes of the body.
@@ -151,20 +162,31 @@ impl Error {
             return Some(m);
         }
         match self {
-            Error::Http { body, .. } if !body.is_empty() => {
-                Some(body.chars().take(500).collect())
-            }
+            Error::Http { body, .. } if !body.is_empty() => Some(body.chars().take(500).collect()),
             _ => self.code(),
         }
     }
 
     /// Invalid fields as `(path, rule)`.
     pub fn fields(&self) -> Vec<(String, String)> {
-        let Some((_, j)) = self.api() else { return vec![] };
-        j.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(|f| {
-            let path = f.get("path")?.as_str()?.to_string();
-            Some((path, f.get("rule").and_then(Value::as_str).unwrap_or("").to_string()))
-        }).collect()
+        let Some((_, j)) = self.api() else {
+            return vec![];
+        };
+        j.get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let path = f.get("path")?.as_str()?.to_string();
+                Some((
+                    path,
+                    f.get("rule")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                ))
+            })
+            .collect()
     }
 
     pub fn request_id(&self) -> Option<String> {
@@ -231,9 +253,16 @@ impl Iterator for Pages<'_> {
             if self.done {
                 return None;
             }
-            let mut q: Vec<(&str, Option<&str>)> = self.query.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))).collect();
+            let mut q: Vec<(&str, Option<&str>)> = self
+                .query
+                .iter()
+                .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+                .collect();
             q.push(("cursor", self.cursor.as_deref()));
-            let page = match self.client.send("GET", &self.client.mgmt(&self.path, &q), None, "") {
+            let page = match self
+                .client
+                .send("GET", &self.client.mgmt(&self.path, &q), None, "")
+            {
                 Ok(p) => p.unwrap_or(Value::Null),
                 Err(e) => {
                     self.done = true;
@@ -245,7 +274,11 @@ impl Iterator for Pages<'_> {
                     self.buf.extend(a.iter().cloned());
                 }
             }
-            self.cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+            self.cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
             self.done = self.cursor.is_none();
         }
         self.buf.pop_front().map(Ok)
@@ -262,25 +295,39 @@ impl Jobs<'_> {
     /// `limit`, `cursor`.
     pub fn list(&self, query: &[(&str, &str)]) -> Result<Value> {
         let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
-        Ok(self.client.send("GET", &self.client.mgmt("/jobs", &q), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .client
+            .send("GET", &self.client.mgmt("/jobs", &q), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// GET /jobs/{id}.
     pub fn get(&self, id: &str) -> Result<Value> {
         let url = self.client.mgmt(&format!("/jobs/{}", pct(id)), &[]);
-        Ok(self.client.send("GET", &url, None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .client
+            .send("GET", &url, None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// POST /jobs/{id}/cancel; a job that has already ended is a 409 conflict.
     pub fn cancel(&self, id: &str) -> Result<Value> {
         let url = self.client.mgmt(&format!("/jobs/{}/cancel", pct(id)), &[]);
-        Ok(self.client.send("POST", &url, None, &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .client
+            .send("POST", &url, None, &uuid_v7())?
+            .unwrap_or(Value::Null))
     }
 
     /// Polls until the job has ended and returns it (succeeded, failed or cancelled: check
     /// `status`). After `timeout` (None = 5 minutes) it fails with code `job_wait_timeout`; the job
     /// keeps running. `interval` None = 2 seconds.
-    pub fn wait(&self, id: &str, timeout: Option<Duration>, interval: Option<Duration>) -> Result<Value> {
+    pub fn wait(
+        &self,
+        id: &str,
+        timeout: Option<Duration>,
+        interval: Option<Duration>,
+    ) -> Result<Value> {
         let until = Instant::now() + timeout.unwrap_or(Duration::from_secs(300));
         let interval = interval.unwrap_or(Duration::from_secs(2));
         loop {
@@ -292,7 +339,11 @@ impl Jobs<'_> {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 let body = json!({"error": "job_wait_timeout", "message": format!("job {id} is still {status}")});
-                return Err(Error::Http { status: 0, body: body.to_string(), retry_after: None });
+                return Err(Error::Http {
+                    status: 0,
+                    body: body.to_string(),
+                    retry_after: None,
+                });
             }
             (self.client.o.sleep)(interval.min(left));
         }
@@ -331,28 +382,47 @@ fn transient(e: &Error) -> bool {
 
 /// Lowercases/trims email and reduces phone to E.164-ish. The edge tokenises.
 pub fn normalize_contact(c: &Contact) -> Contact {
-    let mut phone: String = c.phone.chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
+    let mut phone: String = c
+        .phone
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || *ch == '+')
+        .collect();
     if let Some(rest) = phone.strip_prefix('+') {
         phone = format!("+{}", rest.replace('+', ""));
     }
-    Contact { email: c.email.trim().to_lowercase(), phone }
+    Contact {
+        email: c.email.trim().to_lowercase(),
+        phone,
+    }
 }
 
 /// A UUIDv7 (the edge requires v7 event ids).
 pub fn uuid_v7() -> String {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("os rng");
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     b[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
     b[6] = b[6] & 0x0f | 0x70;
     b[8] = b[8] & 0x3f | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// RFC 3339 UTC with millis, without a date crate.
 fn now_rfc3339() -> String {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let (secs, ms) = (d.as_secs() as i64, d.subsec_millis());
     let (days, sod) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Howard Hinnant's civil_from_days.
@@ -365,13 +435,20 @@ fn now_rfc3339() -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
 }
 
 fn pct(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -392,7 +469,8 @@ fn query(kv: &[(&str, Option<&str>)]) -> String {
 /// 429 `erase_rate_limited`: the key's hourly erase limit, which retrying does not clear.
 fn erase_limited(status: u16, body: &str) -> bool {
     status == 429
-        && serde_json::from_str::<Value>(body).is_ok_and(|j| j["error"].as_str() == Some("erase_rate_limited"))
+        && serde_json::from_str::<Value>(body)
+            .is_ok_and(|j| j["error"].as_str() == Some("erase_rate_limited"))
 }
 
 fn jitter_ms(attempt: u32) -> u64 {
@@ -404,9 +482,23 @@ fn jitter_ms(attempt: u32) -> u64 {
 
 /// Builds the proto-JSON event.v1.Envelope. `propertyIdScoped` is the anonymous id only: with an account id
 /// alone the edge stores the event under the account, and an event id never stands in for a subject.
-fn envelope(id: &str, name: &str, props: &Props, who: &Subject, purpose: &str, ids: Vec<Value>) -> Value {
-    let purpose = if purpose.is_empty() { DEFAULT_PURPOSE } else { purpose };
-    let purpose = PURPOSES.iter().find(|(k, _)| *k == purpose).map_or(purpose, |(_, v)| v);
+fn envelope(
+    id: &str,
+    name: &str,
+    props: &Props,
+    who: &Subject,
+    purpose: &str,
+    ids: Vec<Value>,
+) -> Value {
+    let purpose = if purpose.is_empty() {
+        DEFAULT_PURPOSE
+    } else {
+        purpose
+    };
+    let purpose = PURPOSES
+        .iter()
+        .find(|(k, _)| *k == purpose)
+        .map_or(purpose, |(_, v)| v);
     let mut subject = json!({});
     if !who.anonymous_id.is_empty() {
         subject["propertyIdScoped"] = json!(who.anonymous_id);
@@ -484,7 +576,11 @@ impl Client {
 
     fn allowed(&self, p: &str) -> bool {
         let p = if p.is_empty() { DEFAULT_PURPOSE } else { p };
-        self.consent.lock().unwrap().as_ref().is_some_and(|s| s.contains(p))
+        self.consent
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.contains(p))
     }
 
     fn token(&self) -> Result<String> {
@@ -504,10 +600,18 @@ impl Client {
         ]);
         let res = match res {
             Ok(r) => r,
-            Err(ureq::Error::Status(status, _)) => return Err(Error::Http { status, body: "token request failed".into(), retry_after: None }),
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(Error::Http {
+                    status,
+                    body: "token request failed".into(),
+                    retry_after: None,
+                })
+            }
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
-        let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let raw = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
         let j: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
         let t = j["access_token"].as_str().unwrap_or_default().to_string();
         let exp = Instant::now() + Duration::from_secs(j["expires_in"].as_u64().unwrap_or(0));
@@ -515,7 +619,13 @@ impl Client {
         Ok(t)
     }
 
-    fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String, Option<u64>)> {
+    fn once(
+        &self,
+        method: &str,
+        path: &str,
+        payload: Option<&str>,
+        idem: &str,
+    ) -> Result<(u16, String, Option<u64>)> {
         let url = if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
@@ -534,8 +644,12 @@ impl Client {
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
         let status = res.status();
-        let retry_after = res.header("retry-after").and_then(|v| v.trim().parse().ok());
-        let body = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let retry_after = res
+            .header("retry-after")
+            .and_then(|v| v.trim().parse().ok());
+        let body = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
         Ok((status, body, retry_after))
     }
 
@@ -543,11 +657,18 @@ impl Client {
         Ok(if self.o.property_id.is_empty() {
             req.set("authorization", &format!("Bearer {}", self.token()?))
         } else {
-            req.set("x-bivrotha-property", &self.o.property_id).set("x-bivrotha-secret", &self.o.api_key)
+            req.set("x-bivrotha-property", &self.o.property_id)
+                .set("x-bivrotha-secret", &self.o.api_key)
         })
     }
 
-    fn send(&self, method: &str, path: &str, body: Option<&Value>, idem: &str) -> Result<Option<Value>> {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        idem: &str,
+    ) -> Result<Option<Value>> {
         let payload = body.map(Value::to_string);
         let mut attempt = 0;
         loop {
@@ -557,10 +678,20 @@ impl Client {
                     if s == 204 || raw.is_empty() {
                         return Ok(None);
                     }
-                    return serde_json::from_str(&raw).map(Some).map_err(|e| Error::Transport(e.to_string()));
+                    return serde_json::from_str(&raw)
+                        .map(Some)
+                        .map_err(|e| Error::Transport(e.to_string()));
                 }
-                Ok((status, body, retry_after)) if !(status == 429 || status >= 500) || last || erase_limited(status, &body) => {
-                    return Err(Error::Http { status, body, retry_after })
+                Ok((status, body, retry_after))
+                    if !(status == 429 || status >= 500)
+                        || last
+                        || erase_limited(status, &body) =>
+                {
+                    return Err(Error::Http {
+                        status,
+                        body,
+                        retry_after,
+                    })
                 }
                 Err(e) if last => return Err(e),
                 _ => {}
@@ -577,7 +708,11 @@ impl Client {
             return Ok(false);
         }
         let id = uuid_v7();
-        self.deliver(routes::EVENTS, envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]), &id)?;
+        self.deliver(
+            routes::EVENTS,
+            envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]),
+            &id,
+        )?;
         Ok(true)
     }
 
@@ -586,7 +721,16 @@ impl Client {
         let items: Vec<Value> = events
             .iter()
             .filter(|e| self.allowed(&e.purpose))
-            .map(|e| envelope(&uuid_v7(), &e.name, &e.props, &e.subject, &e.purpose, vec![]))
+            .map(|e| {
+                envelope(
+                    &uuid_v7(),
+                    &e.name,
+                    &e.props,
+                    &e.subject,
+                    &e.purpose,
+                    vec![],
+                )
+            })
             .collect();
         if items.is_empty() {
             return Ok(0);
@@ -597,7 +741,13 @@ impl Client {
     }
 
     /// Sends the normalised raw contact over TLS; the edge tokenises it.
-    pub fn identify(&self, who: &Subject, contact: Option<&Contact>, traits: &Props, purpose: &str) -> Result<bool> {
+    pub fn identify(
+        &self,
+        who: &Subject,
+        contact: Option<&Contact>,
+        traits: &Props,
+        purpose: &str,
+    ) -> Result<bool> {
         if !self.allowed(purpose) {
             return Ok(false);
         }
@@ -611,7 +761,11 @@ impl Client {
             }
         }
         let id = uuid_v7();
-        self.deliver(routes::IDENTIFY, envelope(&id, "identify", traits, who, purpose, ids), &id)?;
+        self.deliver(
+            routes::IDENTIFY,
+            envelope(&id, "identify", traits, who, purpose, ids),
+            &id,
+        )?;
         Ok(true)
     }
 
@@ -619,26 +773,40 @@ impl Client {
     /// recorded on any linked id count; per scope the newest answer wins and a denial wins a tie.
     /// Returns `{subject, ids, found, purposes, denied, answers, receipts}`.
     pub fn consent(&self, subject: &str) -> Result<Value> {
-        Ok(self.send("GET", &subject_path(routes::CONSENT, subject), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &subject_path(routes::CONSENT, subject), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Withdraws purposes for `subject`: collection stops and derived data is dropped.
     pub fn revoke(&self, subject: &str, o: &RevokeOptions) -> Result<Value> {
         let mut body = json!({"subject": subject});
         if !o.purposes.is_empty() {
-            let ps: Vec<&str> = o.purposes.iter().map(|p| {
-                PURPOSES.iter().find(|(k, _)| *k == p.as_str()).map_or(p.as_str(), |(_, w)| w)
-            }).collect();
+            let ps: Vec<&str> = o
+                .purposes
+                .iter()
+                .map(|p| {
+                    PURPOSES
+                        .iter()
+                        .find(|(k, _)| *k == p.as_str())
+                        .map_or(p.as_str(), |(_, w)| w)
+                })
+                .collect();
             body["purposes"] = json!(ps);
         }
         if o.erase {
             body["erase"] = json!(true);
         }
-        Ok(self.send("POST", routes::CONSENT_REVOKE, Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::CONSENT_REVOKE, Some(&body), &uuid_v7())?
+            .unwrap_or(Value::Null))
     }
 
     fn outbox_file(&self) -> Option<PathBuf> {
-        self.o.offline_dir.as_ref().map(|d| d.join("bivrotha-outbox.jsonl"))
+        self.o
+            .offline_dir
+            .as_ref()
+            .map(|d| d.join("bivrotha-outbox.jsonl"))
     }
 
     /// POST with retries; with `offline_dir` a transient failure is kept on disk (with its
@@ -652,11 +820,16 @@ impl Client {
                 Ok(())
             }
             Err(e) => {
-                let Some(file) = self.outbox_file().filter(|_| transient(&e)) else { return Err(e) };
+                let Some(file) = self.outbox_file().filter(|_| transient(&e)) else {
+                    return Err(e);
+                };
                 let _g = self.outbox.lock().unwrap();
                 let line = json!({"path": path, "body": body, "idem": idem}).to_string();
                 use std::io::Write;
-                std::fs::OpenOptions::new().create(true).append(true).open(&file)
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file)
                     .and_then(|mut f| writeln!(f, "{line}"))
                     .map_err(|_| e)
             }
@@ -666,14 +839,25 @@ impl Client {
     /// Replays the offline outbox in order; stops at the first transient failure. A permanent 4xx
     /// drops that entry. Returns how many entries are still waiting.
     pub fn flush_offline(&self) -> Result<usize> {
-        let Some(file) = self.outbox_file() else { return Ok(0) };
+        let Some(file) = self.outbox_file() else {
+            return Ok(0);
+        };
         let _g = self.outbox.lock().unwrap();
-        let Ok(raw) = std::fs::read_to_string(&file) else { return Ok(0) };
+        let Ok(raw) = std::fs::read_to_string(&file) else {
+            return Ok(0);
+        };
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         let mut left: &[&str] = &[];
         for (i, line) in lines.iter().enumerate() {
-            let Ok(it) = serde_json::from_str::<Value>(line) else { continue };
-            let r = self.send("POST", it["path"].as_str().unwrap_or(""), Some(&it["body"]), it["idem"].as_str().unwrap_or(""));
+            let Ok(it) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let r = self.send(
+                "POST",
+                it["path"].as_str().unwrap_or(""),
+                Some(&it["body"]),
+                it["idem"].as_str().unwrap_or(""),
+            );
             if let Err(e) = r {
                 if transient(&e) {
                     left = &lines[i..];
@@ -683,7 +867,8 @@ impl Client {
         }
         let tmp = file.with_extension("jsonl.tmp");
         let body: String = left.iter().map(|l| format!("{l}\n")).collect();
-        std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &file))
+        std::fs::write(&tmp, body)
+            .and_then(|_| std::fs::rename(&tmp, &file))
             .map_err(|e| Error::Transport(e.to_string()))?;
         Ok(left.len())
     }
@@ -691,14 +876,22 @@ impl Client {
     /// Fetches the flag document now (conditional on the last ETag).
     pub fn refresh_flags(&self) -> Result<()> {
         let cur = self.flags.lock().unwrap().clone();
-        let mut req = self.authorize(self.agent.get(&format!("{}{}", self.o.base_url, routes::FLAGS)))?;
+        let mut req = self.authorize(self.agent.get(&format!(
+            "{}{}",
+            self.o.base_url,
+            routes::FLAGS
+        )))?;
         if let Some(c) = cur.as_ref().filter(|c| !c.etag.is_empty()) {
             req = req.set("if-none-match", &c.etag);
         }
         let res = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(status, r)) => {
-                return Err(Error::Http { status, body: r.into_string().unwrap_or_default(), retry_after: None })
+                return Err(Error::Http {
+                    status,
+                    body: r.into_string().unwrap_or_default(),
+                    retry_after: None,
+                })
             }
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
@@ -710,24 +903,46 @@ impl Client {
             }
         }
         let etag = res.header("etag").unwrap_or("").to_string();
-        let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
+        let raw = res
+            .into_string()
+            .map_err(|e| Error::Transport(e.to_string()))?;
         let doc: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
-        let flags = doc["flags"].as_array().into_iter().flatten()
+        let flags = doc["flags"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|f| Some((f["key"].as_str()?.to_string(), f.clone())))
             .collect();
         let env = doc["environment"].as_str().map(str::to_string);
-        *self.flags.lock().unwrap() = Some(FlagCache { flags, env, etag, at: Instant::now() });
+        *self.flags.lock().unwrap() = Some(FlagCache {
+            flags,
+            env,
+            etag,
+            at: Instant::now(),
+        });
         Ok(())
     }
 
     /// Evaluates `key` locally for `subject` (the account id once known, so the variant is the
     /// same on every device). Without the personalization purpose or for an unknown flag: the
     /// fallback. One `$exposure` event is tracked per subject, flag and variant.
-    pub fn flag_decision(&self, key: &str, subject: &str, segments: &[&str], traits: &Props, fallback: &str) -> Decision {
+    pub fn flag_decision(
+        &self,
+        key: &str,
+        subject: &str,
+        segments: &[&str],
+        traits: &Props,
+        fallback: &str,
+    ) -> Decision {
         if !self.allowed("personalization") {
             return Decision::miss(fallback, "no_consent");
         }
-        let stale = self.flags.lock().unwrap().as_ref().map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
+        let stale = self
+            .flags
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
         if stale && self.refresh_flags().is_err() && self.flags.lock().unwrap().is_none() {
             return Decision::miss(fallback, "unknown_flag");
         }
@@ -736,9 +951,18 @@ impl Client {
             let c = g.as_ref().expect("loaded above");
             (c.flags.get(key).cloned(), c.env.clone())
         };
-        let Some(flag) = flag else { return Decision::miss(fallback, "unknown_flag") };
-        let env = if self.o.environment.is_empty() { env } else { Some(self.o.environment.clone()) };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let Some(flag) = flag else {
+            return Decision::miss(fallback, "unknown_flag");
+        };
+        let env = if self.o.environment.is_empty() {
+            env
+        } else {
+            Some(self.o.environment.clone())
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let ctx = json!({
             "subject": subject, "personalization": true, "segments": segments, "traits": traits,
             "environment": env, "now": now,
@@ -753,7 +977,8 @@ impl Client {
 
     /// The variant key; see [`Client::flag_decision`].
     pub fn flag(&self, key: &str, subject: &str) -> String {
-        self.flag_decision(key, subject, &[], &Props::new(), "control").variant
+        self.flag_decision(key, subject, &[], &Props::new(), "control")
+            .variant
     }
 
     fn expose(&self, key: &str, variant: &str, subject: &str) {
@@ -770,9 +995,17 @@ impl Client {
         let mut props = Props::new();
         props.insert("flag".into(), json!(key));
         props.insert("variant".into(), json!(variant));
-        let who = Subject { anonymous_id: subject.into(), ..Default::default() };
+        let who = Subject {
+            anonymous_id: subject.into(),
+            ..Default::default()
+        };
         // An exposure failure must never break the caller's request.
-        let _ = self.track(&Event { name: "$exposure".into(), props, subject: who, purpose: String::new() });
+        let _ = self.track(&Event {
+            name: "$exposure".into(),
+            props,
+            subject: who,
+            purpose: String::new(),
+        });
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {
@@ -796,9 +1029,16 @@ impl Client {
         keys: &[&str],
         explain: bool,
     ) -> Result<Value> {
-        let purpose = if purpose.is_empty() { "personalization" } else { purpose };
-        let mut path =
-            format!("{}?purpose={}", subject_path(routes::PROFILE, subject), pct(purpose));
+        let purpose = if purpose.is_empty() {
+            "personalization"
+        } else {
+            purpose
+        };
+        let mut path = format!(
+            "{}?purpose={}",
+            subject_path(routes::PROFILE, subject),
+            pct(purpose)
+        );
         if !include.is_empty() {
             path += &format!("&include={}", pct(&include.join(",")));
         }
@@ -865,7 +1105,11 @@ impl Client {
         limit: Option<u32>,
     ) -> Result<Value> {
         let lim = limit.map(|l| l.to_string());
-        let q = query(&[("status", status), ("subject", subject), ("limit", lim.as_deref())]);
+        let q = query(&[
+            ("status", status),
+            ("subject", subject),
+            ("limit", lim.as_deref()),
+        ]);
         let path = if q.is_empty() {
             routes::EVENTS.to_string()
         } else {
@@ -908,7 +1152,11 @@ impl Client {
         let mut after = after.map(str::to_string);
         let mut backoff = 1000u64;
         while !stop() {
-            let q = query(&[("after", after.as_deref()), ("subject", subject), ("names", names)]);
+            let q = query(&[
+                ("after", after.as_deref()),
+                ("subject", subject),
+                ("names", names),
+            ]);
             let url = format!("{}{}?{q}", self.o.base_url, routes::PROFILE_CHANGES_STREAM);
             let req = self
                 .authorize(self.agent.get(&url))?
@@ -918,7 +1166,11 @@ impl Client {
                 Err(ureq::Error::Status(status, r))
                     if (400..500).contains(&status) && status != 429 =>
                 {
-                    return Err(Error::Http { status, body: r.into_string().unwrap_or_default(), retry_after: None });
+                    return Err(Error::Http {
+                        status,
+                        body: r.into_string().unwrap_or_default(),
+                        retry_after: None,
+                    });
                 }
                 Ok(r) if r.status() == 200 => {
                     let mut reader = r.into_reader();
@@ -933,7 +1185,9 @@ impl Client {
                             if ev.event != "change" {
                                 continue;
                             }
-                            let Ok(ch) = serde_json::from_str::<Value>(&ev.data) else { continue };
+                            let Ok(ch) = serde_json::from_str::<Value>(&ev.data) else {
+                                continue;
+                            };
                             after = Some(if ev.id.is_empty() {
                                 let id = &ch["id"];
                                 id.as_str().map_or_else(|| id.to_string(), str::to_string)
@@ -967,12 +1221,17 @@ impl Client {
         if let Some(t) = ttl_seconds {
             body["ttlSeconds"] = json!(t);
         }
-        Ok(self.send("POST", routes::VISITOR_TOKENS, Some(&body), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::VISITOR_TOKENS, Some(&body), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Who or what set each preference value (stated, inferred or network), newest first.
     pub fn preference_history(&self, subject: &str, limit: u32) -> Result<Value> {
-        let path = format!("{}?limit={limit}", subject_path(routes::PREFERENCE_HISTORY, subject));
+        let path = format!(
+            "{}?limit={limit}",
+            subject_path(routes::PREFERENCE_HISTORY, subject)
+        );
         Ok(self.send("GET", &path, None, "")?.unwrap_or(Value::Null))
     }
 
@@ -980,7 +1239,9 @@ impl Client {
     /// `removeMembers` (members are `{subject, role}`). Traits merge; `members` replaces the list.
     pub fn set_group(&self, group_id: &str, update: &Value) -> Result<Value> {
         let path = routes::GROUP.replace("{group}", &pct(group_id));
-        Ok(self.send("PUT", &path, Some(update), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("PUT", &path, Some(update), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// The group rolled up from its members' consent-gated documents (default purpose analytics).
@@ -1014,7 +1275,9 @@ impl Client {
     /// `candidates`: `[{"id", "brand", "size", "category", "price" (number or {"amount", "currency"})}]`;
     /// the response's `removed` lists `{"id", "reason"}` for candidates left out.
     pub fn recommend(&self, req: &Value) -> Result<Value> {
-        Ok(self.send("POST", routes::RECOMMEND, Some(req), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::RECOMMEND, Some(req), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// What visitors like this one went on to do (POST /v1/lookalike, docs/lookalikes.md): aggregates
@@ -1026,7 +1289,9 @@ impl Client {
         if let Some(c) = context.filter(|c| !c.is_null()) {
             body.insert("context".into(), c.clone());
         }
-        Ok(self.send("POST", routes::LOOKALIKE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("POST", routes::LOOKALIKE, Some(&Value::Object(body)), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Similarity to a seed (segment, audience, list, `best_customers`): `{score, percentile}`.
@@ -1038,14 +1303,32 @@ impl Client {
         let mut body = Map::new();
         body.insert("seed".into(), Value::from(seed));
         body.extend(lookalike_body(options));
-        Ok(self.send("POST", routes::LOOKALIKE_SCORE, Some(&Value::Object(body)), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "POST",
+                routes::LOOKALIKE_SCORE,
+                Some(&Value::Object(body)),
+                "",
+            )?
+            .unwrap_or(Value::Null))
     }
 
     // Management API (EV-10, REC-3): the host the token URL points at, like the py SDK.
     fn mgmt(&self, path: &str, q: &[(&str, Option<&str>)]) -> String {
-        let base = self.o.token_url.split("/api/oauth/token").next().unwrap_or("").trim_end_matches('/');
+        let base = self
+            .o
+            .token_url
+            .split("/api/oauth/token")
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
         let org = [("orgId", Some(self.o.org.as_str()))]; // orgId first, like the py SDK
-        let present: Vec<_> = org.iter().chain(q).copied().filter(|(_, v)| v.is_some_and(|v| !v.is_empty())).collect();
+        let present: Vec<_> = org
+            .iter()
+            .chain(q)
+            .copied()
+            .filter(|(_, v)| v.is_some_and(|v| !v.is_empty()))
+            .collect();
         let qs = query(&present);
         if qs.is_empty() {
             format!("{base}/api/v1{path}")
@@ -1058,36 +1341,54 @@ impl Client {
     /// `limit`, `cursor`.
     pub fn aspects(&self, query: &[(&str, &str)]) -> Result<Value> {
         let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
-        Ok(self.send("GET", &self.mgmt("/aspects", &q), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/aspects", &q), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// Every aspect matching `query` (any `cursor` is ignored), fetched page by page as you iterate.
     pub fn aspects_all(&self, query: &[(&str, &str)]) -> Pages<'_> {
-        let q: Vec<_> = query.iter().copied().filter(|(k, _)| *k != "cursor").collect();
+        let q: Vec<_> = query
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != "cursor")
+            .collect();
         self.paginate("/aspects", &q)
     }
 
     /// GET /aspects/{key} with `relations` and `graph`; `depth` 1 or 2 (None = server default).
     pub fn aspect(&self, key: &str, depth: Option<u8>) -> Result<Value> {
         let d = depth.map(|d| d.to_string());
-        let url = self.mgmt(&format!("/aspects/{}", pct(key)), &[("depth", d.as_deref())]);
+        let url = self.mgmt(
+            &format!("/aspects/{}", pct(key)),
+            &[("depth", d.as_deref())],
+        );
         Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
     }
 
     /// GET /aspects/domains: `{items: [{domain, scope, aspects}]}`.
     pub fn aspect_domains(&self) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/aspects/domains", &[]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/aspects/domains", &[]), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// PUT /aspects/{key}/override with `{disabled?, label?, purposes?, explicitConsent?}` (null clears a field).
     pub fn set_aspect_override(&self, key: &str, over: &Value) -> Result<Value> {
         let url = self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]);
-        Ok(self.send("PUT", &url, Some(over), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("PUT", &url, Some(over), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// DELETE /aspects/{key}/override: back to the standard aspect.
     pub fn clear_aspect_override(&self, key: &str) -> Result<()> {
-        self.send("DELETE", &self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]), None, "")?;
+        self.send(
+            "DELETE",
+            &self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]),
+            None,
+            "",
+        )?;
         Ok(())
     }
 
@@ -1097,7 +1398,10 @@ impl Client {
         Pages {
             client: self,
             path: path.to_string(),
-            query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            query: query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             cursor: None,
             buf: Default::default(),
             done: false,
@@ -1118,12 +1422,16 @@ impl Client {
     /// DELETE /consent/tombstones: lifts a subject's tombstone, with a reason.
     pub fn lift_tombstone(&self, subject: &str, reason: &str) -> Result<Value> {
         let url = self.mgmt("/consent/tombstones", &[("subject", Some(subject))]);
-        Ok(self.send("DELETE", &url, Some(&json!({"reason": reason})), "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("DELETE", &url, Some(&json!({"reason": reason})), "")?
+            .unwrap_or(Value::Null))
     }
 
     /// GET /billing, including `devLookups {used, limit}`.
     pub fn billing(&self) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/billing", &[]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send("GET", &self.mgmt("/billing", &[]), None, "")?
+            .unwrap_or(Value::Null))
     }
 
     /// POST /schemas/vocabulary (`version` None = "v1"); `merge` also adds the vocabulary's missing
@@ -1131,7 +1439,10 @@ impl Client {
     pub fn install_vocabulary(&self, version: Option<&str>, merge: bool) -> Result<Value> {
         let url = self.mgmt(
             "/schemas/vocabulary",
-            &[("version", Some(version.unwrap_or("v1"))), ("merge", merge.then_some("true"))],
+            &[
+                ("version", Some(version.unwrap_or("v1"))),
+                ("merge", merge.then_some("true")),
+            ],
         );
         Ok(self.send("POST", &url, None, "")?.unwrap_or(Value::Null))
     }
@@ -1161,11 +1472,19 @@ impl Client {
                 ("dryRun", dry_run.then_some("true")),
             ],
         );
-        Ok(self.send("DELETE", &url, None, &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send("DELETE", &url, None, &uuid_v7())?
+            .unwrap_or(Value::Null))
     }
 
     /// POST /events/refunds: full refund when `amount` (a decimal string) is `None`.
-    pub fn refund(&self, event_id: &str, reason: &str, amount: Option<&str>, currency: Option<&str>) -> Result<Value> {
+    pub fn refund(
+        &self,
+        event_id: &str,
+        reason: &str,
+        amount: Option<&str>,
+        currency: Option<&str>,
+    ) -> Result<Value> {
         let mut body = json!({"eventId": event_id, "reason": reason});
         if let Some(a) = amount {
             body["amount"] = json!(a);
@@ -1173,12 +1492,26 @@ impl Client {
         if let Some(c) = currency {
             body["currency"] = json!(c);
         }
-        Ok(self.send("POST", &self.mgmt("/events/refunds", &[]), Some(&body), &uuid_v7())?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "POST",
+                &self.mgmt("/events/refunds", &[]),
+                Some(&body),
+                &uuid_v7(),
+            )?
+            .unwrap_or(Value::Null))
     }
 
     /// GET /events/refunds, optionally for one purchase.
     pub fn refunds(&self, event_id: Option<&str>) -> Result<Value> {
-        Ok(self.send("GET", &self.mgmt("/events/refunds", &[("eventId", event_id)]), None, "")?.unwrap_or(Value::Null))
+        Ok(self
+            .send(
+                "GET",
+                &self.mgmt("/events/refunds", &[("eventId", event_id)]),
+                None,
+                "",
+            )?
+            .unwrap_or(Value::Null))
     }
 
     /// PUT /catalogs/items in chunks of 1000. `mode` "replace" over more than one chunk uses a replace
@@ -1189,7 +1522,12 @@ impl Client {
         }
         let url = self.mgmt("/catalogs/items", &[]);
         let rid = if mode == "replace" && items.len() > 1000 {
-            let r = self.send("POST", &self.mgmt("/catalogs/items/replace", &[]), Some(&json!({"catalog": catalog})), &uuid_v7())?;
+            let r = self.send(
+                "POST",
+                &self.mgmt("/catalogs/items/replace", &[]),
+                Some(&json!({"catalog": catalog})),
+                &uuid_v7(),
+            )?;
             r.and_then(|v| v["replaceId"].as_str().map(String::from))
         } else {
             None
@@ -1201,7 +1539,9 @@ impl Client {
                 if let Some(r) = &rid {
                     body["replaceId"] = json!(r);
                 }
-                let r = self.send("PUT", &url, Some(&body), &uuid_v7())?.unwrap_or(Value::Null);
+                let r = self
+                    .send("PUT", &url, Some(&body), &uuid_v7())?
+                    .unwrap_or(Value::Null);
                 upserted += r["upserted"].as_u64().unwrap_or(0);
                 if !r["deleted"].is_null() {
                     deleted = r["deleted"].clone();
@@ -1224,7 +1564,12 @@ impl Client {
         };
         run().map_err(|e| {
             if let Some(r) = &rid {
-                let _ = self.send("DELETE", &self.mgmt("/catalogs/items/replace", &[("replaceId", Some(r))]), None, "");
+                let _ = self.send(
+                    "DELETE",
+                    &self.mgmt("/catalogs/items/replace", &[("replaceId", Some(r))]),
+                    None,
+                    "",
+                );
             }
             e
         })
@@ -1239,11 +1584,16 @@ mod env_tests {
     #[test]
     fn new_names_win_over_net() {
         let m = |p: &[(&str, &str)]| {
-            let h: HashMap<String, String> =
-                p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let h: HashMap<String, String> = p
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             move |k: &str| h.get(k).cloned()
         };
-        assert_eq!(env_default_with("ORG", m(&[("NET_ORG", "old")])).as_deref(), Some("old"));
+        assert_eq!(
+            env_default_with("ORG", m(&[("NET_ORG", "old")])).as_deref(),
+            Some("old")
+        );
         let both = m(&[("NET_ORG", "old"), ("BIVROTHA_ORG", "new")]);
         assert_eq!(env_default_with("ORG", both).as_deref(), Some("new"));
         let legacy = m(&[("NET_API_TOKEN", "legacy")]);
@@ -1281,6 +1631,11 @@ mod tests {
 fn lookalike_body(options: Option<&Value>) -> Map<String, Value> {
     options
         .and_then(Value::as_object)
-        .map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
+        .map(|o| {
+            o.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
