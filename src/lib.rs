@@ -4,10 +4,18 @@
 //! and only events whose purpose is granted leave the process.
 #![doc = include_str!("../README.md")]
 
+pub mod alias;
+pub mod event_id;
 pub mod flags;
+pub mod receipts;
 pub mod routes;
 pub mod sse;
+pub mod trace;
+pub use alias::{AliasBatchResult, AliasBatchRow, AliasPair};
+pub use event_id::event_id_from;
 pub use flags::Decision;
+pub use receipts::{BatchDefaults, BatchResult, Receipt, Receipts, WaitOutcome, WaitedWrite};
+pub use trace::{pick_traceparent, valid_traceparent};
 
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +60,9 @@ pub struct Event {
     pub props: Props,
     pub subject: Subject,
     pub purpose: String,
+    /// W3C trace context (DX-107) of this event; sent as the event's `traceparent` only when valid,
+    /// else [`Options::traceparent`] is tried. Empty = none.
+    pub traceparent: String,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +87,9 @@ pub struct Options {
     pub offline_dir: Option<PathBuf>,
     /// Sent as `?orgId` on management calls, for tokens that reach several orgs; default `BIVROTHA_ORG`.
     pub org: String,
+    /// Default `traceparent` for events without a valid one of their own, e.g. the incoming request's
+    /// header on a client built per request. Invalid values are never sent.
+    pub traceparent: String,
 }
 
 impl Default for Options {
@@ -94,6 +108,7 @@ impl Default for Options {
             environment: String::new(),
             offline_dir: None,
             org: String::new(),
+            traceparent: String::new(),
         }
     }
 }
@@ -504,6 +519,7 @@ fn envelope(
     who: &Subject,
     purpose: &str,
     ids: Vec<Value>,
+    traceparent: &str,
 ) -> Value {
     let purpose = if purpose.is_empty() {
         DEFAULT_PURPOSE
@@ -531,6 +547,9 @@ fn envelope(
     });
     if !props.is_empty() {
         env["attributes"] = Value::Object(props.clone());
+    }
+    if let Some(t) = valid_traceparent(traceparent) {
+        env["traceparent"] = json!(t);
     }
     env
 }
@@ -652,6 +671,7 @@ impl Client {
         path: &str,
         payload: Option<&str>,
         idem: &str,
+        extra: Duration,
     ) -> Result<(u16, String, Option<u64>)> {
         let url = if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
@@ -659,6 +679,9 @@ impl Client {
             format!("{}{}", self.o.base_url, path)
         };
         let mut req = self.authorize(self.agent.request(method, &url))?;
+        if !extra.is_zero() {
+            req = req.timeout(self.o.timeout + extra);
+        }
         if !idem.is_empty() {
             req = req.set("idempotency-key", idem);
         }
@@ -696,12 +719,24 @@ impl Client {
         body: Option<&Value>,
         idem: &str,
     ) -> Result<Option<Value>> {
+        self.send_for(method, path, body, idem, Duration::ZERO)
+    }
+
+    /// [`Client::send`] with `extra` request time on top of the client timeout (a waiting write).
+    fn send_for(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        idem: &str,
+        extra: Duration,
+    ) -> Result<Option<Value>> {
         let payload = body.map(Value::to_string);
         let mut attempt = 0;
         loop {
             let last = attempt >= self.o.max_retries;
             let mut wait = 0;
-            match self.once(method, path, payload.as_deref(), idem) {
+            match self.once(method, path, payload.as_deref(), idem, extra) {
                 Ok((s, raw, _)) if s < 300 => {
                     if s == 204 || raw.is_empty() {
                         return Ok(None);
@@ -738,14 +773,83 @@ impl Client {
         let id = uuid_v7();
         self.deliver(
             routes::EVENTS,
-            envelope(&id, &e.name, &e.props, &e.subject, &e.purpose, vec![]),
+            envelope(
+                &id,
+                &e.name,
+                &e.props,
+                &e.subject,
+                &e.purpose,
+                vec![],
+                &self.trace(&e.traceparent),
+            ),
             &id,
         )?;
         Ok(true)
     }
 
+    /// The event's own valid traceparent, else the client's, else empty.
+    fn trace(&self, own: &str) -> String {
+        pick_traceparent(&[own, &self.o.traceparent]).unwrap_or_default()
+    }
+
+    /// Tracks one event and waits until the edge has processed it (`POST /v1/events?wait=processed`,
+    /// EV-19): the answer is the event's fate, not just "queued". `timeout_ms` is how long the edge
+    /// may wait (`None`/0 = its default, 2 s); the request gets that much extra time on top of the
+    /// client timeout. The write is sent now and never queued offline. `Ok(None)` (nothing on the
+    /// wire) when the purpose is not consented. `reached` false with `skipped` `busy` means the
+    /// edge was full and did not wait; the event was still accepted.
+    pub fn wait_processed(
+        &self,
+        e: &Event,
+        timeout_ms: Option<u64>,
+    ) -> Result<Option<WaitedWrite>> {
+        if !self.allowed(&e.purpose) {
+            return Ok(None);
+        }
+        let id = uuid_v7();
+        let body = envelope(
+            &id,
+            &e.name,
+            &e.props,
+            &e.subject,
+            &e.purpose,
+            vec![],
+            &self.trace(&e.traceparent),
+        );
+        let wait_ms = timeout_ms.filter(|t| *t > 0);
+        let path = match wait_ms {
+            Some(t) => format!("{}?wait=processed&timeoutMs={t}", routes::EVENTS),
+            None => format!("{}?wait=processed", routes::EVENTS),
+        };
+        let extra = Duration::from_millis(wait_ms.unwrap_or(2000));
+        let raw = self
+            .send_for("POST", &path, Some(&body), &id, extra)?
+            .unwrap_or(Value::Null);
+        let receipts = Receipts::from_value(&raw);
+        let w = receipts.wait.clone().unwrap_or_default();
+        Ok(Some(WaitedWrite {
+            fate: receipts.events.first().and_then(|r| r.fate.clone()),
+            reached: w.reached,
+            waited_ms: w.waited_ms,
+            skipped: Some(w.skipped).filter(|s| !s.is_empty()),
+            receipts,
+        }))
+    }
+
     /// Sends only consented events and returns how many.
     pub fn batch(&self, events: &[Event]) -> Result<usize> {
+        Ok(self.batch_with(events, None)?.sent)
+    }
+
+    /// [`Client::batch`] with fields the events share sent once in `defaults` (EV-20), and the edge's
+    /// receipts back: `replayed` (the whole batch was a retry that already landed) and
+    /// `payload_mismatches` (duplicates whose body differs from the first one), per event
+    /// `duplicate_of`, `first_received_at` and `payload_matches`.
+    pub fn batch_with(
+        &self,
+        events: &[Event],
+        defaults: Option<&BatchDefaults>,
+    ) -> Result<BatchResult> {
         let items: Vec<Value> = events
             .iter()
             .filter(|e| self.allowed(&e.purpose))
@@ -757,15 +861,23 @@ impl Client {
                     &e.subject,
                     &e.purpose,
                     vec![],
+                    &self.trace(&e.traceparent),
                 )
             })
             .collect();
         if items.is_empty() {
-            return Ok(0);
+            return Ok(BatchResult::default());
         }
-        let n = items.len();
-        self.deliver(routes::BATCH, json!({"events": items}), &uuid_v7())?;
-        Ok(n)
+        let sent = items.len();
+        let mut body = json!({"events": items});
+        if let Some(d) = defaults {
+            body["defaults"] = d.to_wire();
+        }
+        let raw = self.deliver(routes::BATCH, body, &uuid_v7())?;
+        Ok(BatchResult {
+            sent,
+            receipts: raw.as_ref().map(Receipts::from_value).unwrap_or_default(),
+        })
     }
 
     /// Sends the normalised raw contact over TLS; the edge tokenises it.
@@ -791,7 +903,7 @@ impl Client {
         let id = uuid_v7();
         self.deliver(
             routes::IDENTIFY,
-            envelope(&id, "identify", traits, who, purpose, ids),
+            envelope(&id, "identify", traits, who, purpose, ids, &self.trace("")),
             &id,
         )?;
         Ok(true)
@@ -839,13 +951,14 @@ impl Client {
 
     /// POST with retries; with `offline_dir` a transient failure is kept on disk (with its
     /// idempotency key, so a replay never double-counts) instead of returned.
-    fn deliver(&self, path: &str, body: Value, idem: &str) -> Result<()> {
+    /// Returns the edge's answer; `None` when it had no body or the send waits in the outbox.
+    fn deliver(&self, path: &str, body: Value, idem: &str) -> Result<Option<Value>> {
         match self.send("POST", path, Some(&body), idem) {
-            Ok(_) => {
+            Ok(r) => {
                 if self.o.offline_dir.is_some() {
                     let _ = self.flush_offline();
                 }
-                Ok(())
+                Ok(r)
             }
             Err(e) => {
                 let Some(file) = self.outbox_file().filter(|_| transient(&e)) else {
@@ -859,6 +972,7 @@ impl Client {
                     .append(true)
                     .open(&file)
                     .and_then(|mut f| writeln!(f, "{line}"))
+                    .map(|_| None)
                     .map_err(|_| e)
             }
         }
@@ -1033,6 +1147,7 @@ impl Client {
             props,
             subject: who,
             purpose: String::new(),
+            traceparent: String::new(),
         });
     }
 
@@ -1117,6 +1232,62 @@ impl Client {
         }
         let body = json!({ "anonymousId": anonymous_id, "accountId": account_id });
         self.send("POST", routes::ALIAS, Some(&body), "")
+    }
+
+    /// Joins many anonymous ids to accounts (`POST /v1/alias/batch`), 1000 pairs per request: longer
+    /// lists are sent in chunks and the answers joined, `index` counting over the whole list. Each
+    /// pair is answered on its own, so a conflict in one never fails the others. Load the aliases
+    /// first, then import the history, so imported events land on the account profiles. With
+    /// `dry_run` nothing is changed and each row says what would happen. Needs personalization
+    /// consent like [`Client::alias`] (`purpose` empty = `personalization`): `Ok(None)` and nothing
+    /// sent without it.
+    pub fn alias_batch(
+        &self,
+        pairs: &[AliasPair],
+        dry_run: bool,
+        purpose: &str,
+    ) -> Result<Option<AliasBatchResult>> {
+        if !self.allowed(if purpose.is_empty() {
+            "personalization"
+        } else {
+            purpose
+        }) {
+            return Ok(None);
+        }
+        let mut out = AliasBatchResult {
+            dry_run,
+            counts: alias::ALIAS_STATUSES
+                .iter()
+                .map(|k| (k.to_string(), 0))
+                .collect(),
+            ..Default::default()
+        };
+        for (n, chunk) in pairs.chunks(1000).enumerate() {
+            let items: Vec<Value> = chunk
+                .iter()
+                .map(|p| {
+                    let mut o = json!({"anonymousId": p.anonymous_id, "accountId": p.account_id});
+                    if !p.observed_at.is_empty() {
+                        o["observedAt"] = json!(p.observed_at);
+                    }
+                    o
+                })
+                .collect();
+            let mut body = json!({ "pairs": items });
+            if dry_run {
+                body["dryRun"] = json!(true);
+            }
+            let r = self
+                .send("POST", routes::ALIAS_BATCH, Some(&body), "")?
+                .unwrap_or(Value::Null);
+            for row in r["results"].as_array().into_iter().flatten() {
+                out.results.push(AliasBatchRow::from_value(row, n * 1000));
+            }
+            for (k, v) in r["counts"].as_object().into_iter().flatten() {
+                *out.counts.entry(k.clone()).or_insert(0) += v.as_u64().unwrap_or(0);
+            }
+        }
+        Ok(Some(out))
     }
 
     /// Did it arrive: `{event: {id, status, reason, ...}}`.

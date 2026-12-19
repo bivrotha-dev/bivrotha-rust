@@ -120,6 +120,7 @@ fn run(c: &Value, live: Option<(String, String, String)>) {
                     props: call["props"].as_object().cloned().unwrap_or_default(),
                     subject: Subject { account_id: s(&call["subject"], "accountId"), anonymous_id: s(&call["subject"], "anonymousId") },
                     purpose: s(call, "purpose"),
+                    ..Default::default()
                 })
                 .map(|_| ()),
             "batch" => {

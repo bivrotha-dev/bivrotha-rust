@@ -12,6 +12,17 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 - `Error::Http` gains `retry_after` (seconds, from `Retry-After`) and `Error::retry_after()`; a 429
   `erase_rate_limited` on `revoke` with `erase` is returned at once and never retried.
 - `tombstone` and `lift_tombstone` (management API).
+- `alias_batch(&[AliasPair], dry_run, purpose)` (`POST /v1/alias/batch`): 1000 pairs per request, one typed row per
+  pair (`status`, `observed_at` on the pair), counts per status; needs personalization consent like `alias`.
+- `event_id_from(namespace, &parts)`: deterministic UUIDv5 event ids (EV-18), same vectors as every SDK.
+- `batch_with(&[Event], Option<&BatchDefaults>)`: fields the events share sent once in `defaults` (EV-20), and typed
+  `Receipts` back: `replayed`, `payload_mismatches`, and per event `duplicate_of`, `first_received_at`, `payload_matches`.
+  `batch` is unchanged.
+- `wait_processed(&Event, timeout_ms)` (`POST /v1/events?wait=processed`, EV-19): returns a `WaitedWrite` with the
+  event's `fate`, `reached`, `waited_ms` and `skipped` (`busy`); the request gets the wait on top of `timeout`.
+- W3C trace context (DX-107): `Event::traceparent` and `Options::traceparent` (default, e.g. the incoming request's
+  header) are sent as the event's top-level `traceparent` only when valid (`valid_traceparent`, `pick_traceparent`);
+  an invalid one is dropped and the event is still sent. `Event` and `Options` gain a field: use `..Default::default()`.
 
 ### Changed
 
