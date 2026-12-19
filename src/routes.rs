@@ -28,4 +28,13 @@ pub const PROFILE_LOOKUP: &str = "/v1/profiles/lookup";
 pub const BULK_IMPORT: &str = "/v1/import";
 pub const SEGMENT_MEMBERSHIP: &str = "/v1/segments/{segment}/membership/{subject}";
 pub const CONSENT: &str = "/v1/consent/{subject}";
+pub const STATUS: &str = "/v1/status";
 pub const EVENT_FATES: &str = "/v1/events/fates";
+
+/// Regional edge base URLs, by `region` option value.
+pub const REGIONS: &[(&str, &str)] = &[
+    ("us", "https://edge.bivrotha.com"),
+    ("eu", "https://edge-eu.bivrotha.com"),
+    ("uk", "https://edge-uk.bivrotha.com"),
+    ("apac", "https://edge-apac.bivrotha.com"),
+];
