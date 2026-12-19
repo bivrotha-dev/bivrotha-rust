@@ -32,6 +32,7 @@ pub const STATUS: &str = "/v1/status";
 pub const EVENT_FATES: &str = "/v1/events/fates";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
+pub const CONSENT_CHANGE: &str = "/v1/consent/changes/{changeId}";
 
 /// Regional edge base URLs, by `region` option value.
 pub const REGIONS: &[(&str, &str)] = &[
