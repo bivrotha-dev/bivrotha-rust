@@ -35,6 +35,7 @@ pub const STATUS: &str = "/v1/status";
 pub const EVENT_FATES: &str = "/v1/events/fates";
 pub const RULES: &str = "/v1/rules";
 pub const LIMITS: &str = "/v1/limits";
+pub const TRAITS_BATCH: &str = "/v1/traits/batch";
 pub const ALIAS_BATCH: &str = "/v1/alias/batch";
 pub const PREDICTION_SCORES_LOOKUP: &str = "/v1/predictions/scores/lookup";
 pub const WHOAMI: &str = "/v1/whoami";
