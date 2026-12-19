@@ -34,11 +34,15 @@ pub const APP_TOKENS: &str = "/v1/app-tokens";
 pub const STATUS: &str = "/v1/status";
 pub const EVENT_FATES: &str = "/v1/events/fates";
 pub const RULES: &str = "/v1/rules";
+pub const LIMITS: &str = "/v1/limits";
 pub const ALIAS_BATCH: &str = "/v1/alias/batch";
+pub const PREDICTION_SCORES_LOOKUP: &str = "/v1/predictions/scores/lookup";
 pub const WHOAMI: &str = "/v1/whoami";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
 pub const CONSENT_CHANGE: &str = "/v1/consent/changes/{changeId}";
+pub const HANDOFF_ISSUE: &str = "/v1/handoff/issue";
+pub const HANDOFF_REDEEM: &str = "/v1/handoff/redeem";
 
 /// Regional edge base URLs, by `region` option value.
 pub const REGIONS: &[(&str, &str)] = &[
