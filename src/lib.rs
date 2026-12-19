@@ -101,7 +101,8 @@ impl Default for Options {
 #[derive(Debug)]
 pub enum Error {
     /// Non-retryable (or exhausted) HTTP failure.
-    Http { status: u16, body: String },
+    /// `retry_after` is the `Retry-After` header in seconds, when the server sent one.
+    Http { status: u16, body: String, retry_after: Option<u64> },
     Transport(String),
     Config(&'static str),
 }
@@ -109,7 +110,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Http { status, body } => write!(f, "bivrotha: http {status}: {body}"),
+            Error::Http { status, body, .. } => write!(f, "bivrotha: http {status}: {body}"),
             Error::Transport(e) => write!(f, "bivrotha: {e}"),
             Error::Config(e) => write!(f, "bivrotha: {e}"),
         }
@@ -122,7 +123,7 @@ impl std::error::Error for Error {}
 impl Error {
     fn api(&self) -> Option<(u16, Value)> {
         match self {
-            Error::Http { status, body } => {
+            Error::Http { status, body, .. } => {
                 Some((*status, serde_json::from_str(body).unwrap_or(Value::Null)))
             }
             _ => None,
@@ -193,9 +194,19 @@ impl Error {
         self.code().as_deref() == Some("invalid_cursor")
     }
 
-    /// True for 408, 429 and 5xx.
+    /// Seconds the server asked to wait (`Retry-After`), for example on 429 `erase_rate_limited`.
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            Error::Http { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
+    /// True for 408, 429 and 5xx, except 429 `erase_rate_limited` (the hourly erase limit does not
+    /// clear by retrying; wait `retry_after()` seconds).
     pub fn retryable(&self) -> bool {
         matches!(self, Error::Http { status, .. } if *status == 408 || *status == 429 || *status >= 500)
+            && self.code().as_deref() != Some("erase_rate_limited")
     }
 }
 
@@ -238,6 +249,53 @@ impl Iterator for Pages<'_> {
             self.done = self.cursor.is_none();
         }
         self.buf.pop_front().map(Ok)
+    }
+}
+
+/// The management jobs resource, from [`Client::jobs`].
+pub struct Jobs<'a> {
+    client: &'a Client,
+}
+
+impl Jobs<'_> {
+    /// GET /jobs, one page `{items, total, nextCursor}`, newest first. `query`: `kind`, `status`,
+    /// `limit`, `cursor`.
+    pub fn list(&self, query: &[(&str, &str)]) -> Result<Value> {
+        let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
+        Ok(self.client.send("GET", &self.client.mgmt("/jobs", &q), None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// GET /jobs/{id}.
+    pub fn get(&self, id: &str) -> Result<Value> {
+        let url = self.client.mgmt(&format!("/jobs/{}", pct(id)), &[]);
+        Ok(self.client.send("GET", &url, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// POST /jobs/{id}/cancel; a job that has already ended is a 409 conflict.
+    pub fn cancel(&self, id: &str) -> Result<Value> {
+        let url = self.client.mgmt(&format!("/jobs/{}/cancel", pct(id)), &[]);
+        Ok(self.client.send("POST", &url, None, &uuid_v7())?.unwrap_or(Value::Null))
+    }
+
+    /// Polls until the job has ended and returns it (succeeded, failed or cancelled: check
+    /// `status`). After `timeout` (None = 5 minutes) it fails with code `job_wait_timeout`; the job
+    /// keeps running. `interval` None = 2 seconds.
+    pub fn wait(&self, id: &str, timeout: Option<Duration>, interval: Option<Duration>) -> Result<Value> {
+        let until = Instant::now() + timeout.unwrap_or(Duration::from_secs(300));
+        let interval = interval.unwrap_or(Duration::from_secs(2));
+        loop {
+            let job = self.get(id)?;
+            let status = job["status"].as_str().unwrap_or_default();
+            if status != "queued" && status != "running" {
+                return Ok(job);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let body = json!({"error": "job_wait_timeout", "message": format!("job {id} is still {status}")});
+                return Err(Error::Http { status: 0, body: body.to_string(), retry_after: None });
+            }
+            (self.client.o.sleep)(interval.min(left));
+        }
     }
 }
 
@@ -331,6 +389,12 @@ fn query(kv: &[(&str, Option<&str>)]) -> String {
         .join("&")
 }
 
+/// 429 `erase_rate_limited`: the key's hourly erase limit, which retrying does not clear.
+fn erase_limited(status: u16, body: &str) -> bool {
+    status == 429
+        && serde_json::from_str::<Value>(body).is_ok_and(|j| j["error"].as_str() == Some("erase_rate_limited"))
+}
+
 fn jitter_ms(attempt: u32) -> u64 {
     let mut r = [0u8; 8];
     let _ = getrandom::getrandom(&mut r);
@@ -338,12 +402,15 @@ fn jitter_ms(attempt: u32) -> u64 {
     u64::from_le_bytes(r) % (cap + 1)
 }
 
-/// Builds the proto-JSON event.v1.Envelope. The scoped id falls back to account/anonymous id, then the event id.
+/// Builds the proto-JSON event.v1.Envelope. `propertyIdScoped` is the anonymous id only: with an account id
+/// alone the edge stores the event under the account, and an event id never stands in for a subject.
 fn envelope(id: &str, name: &str, props: &Props, who: &Subject, purpose: &str, ids: Vec<Value>) -> Value {
     let purpose = if purpose.is_empty() { DEFAULT_PURPOSE } else { purpose };
     let purpose = PURPOSES.iter().find(|(k, _)| *k == purpose).map_or(purpose, |(_, v)| v);
-    let scoped = [&who.anonymous_id, &who.account_id].into_iter().find(|s| !s.is_empty()).map_or(id, |s| s.as_str());
-    let mut subject = json!({"propertyIdScoped": scoped});
+    let mut subject = json!({});
+    if !who.anonymous_id.is_empty() {
+        subject["propertyIdScoped"] = json!(who.anonymous_id);
+    }
     if !who.account_id.is_empty() {
         subject["accountId"] = json!(who.account_id);
     }
@@ -437,7 +504,7 @@ impl Client {
         ]);
         let res = match res {
             Ok(r) => r,
-            Err(ureq::Error::Status(status, _)) => return Err(Error::Http { status, body: "token request failed".into() }),
+            Err(ureq::Error::Status(status, _)) => return Err(Error::Http { status, body: "token request failed".into(), retry_after: None }),
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
         let raw = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
@@ -448,7 +515,7 @@ impl Client {
         Ok(t)
     }
 
-    fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String)> {
+    fn once(&self, method: &str, path: &str, payload: Option<&str>, idem: &str) -> Result<(u16, String, Option<u64>)> {
         let url = if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
@@ -467,8 +534,9 @@ impl Client {
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
         let status = res.status();
+        let retry_after = res.header("retry-after").and_then(|v| v.trim().parse().ok());
         let body = res.into_string().map_err(|e| Error::Transport(e.to_string()))?;
-        Ok((status, body))
+        Ok((status, body, retry_after))
     }
 
     fn authorize(&self, req: ureq::Request) -> Result<ureq::Request> {
@@ -485,13 +553,15 @@ impl Client {
         loop {
             let last = attempt >= self.o.max_retries;
             match self.once(method, path, payload.as_deref(), idem) {
-                Ok((s, raw)) if s < 300 => {
+                Ok((s, raw, _)) if s < 300 => {
                     if s == 204 || raw.is_empty() {
                         return Ok(None);
                     }
                     return serde_json::from_str(&raw).map(Some).map_err(|e| Error::Transport(e.to_string()));
                 }
-                Ok((status, body)) if !(status == 429 || status >= 500) || last => return Err(Error::Http { status, body }),
+                Ok((status, body, retry_after)) if !(status == 429 || status >= 500) || last || erase_limited(status, &body) => {
+                    return Err(Error::Http { status, body, retry_after })
+                }
                 Err(e) if last => return Err(e),
                 _ => {}
             }
@@ -543,6 +613,13 @@ impl Client {
         let id = uuid_v7();
         self.deliver(routes::IDENTIFY, envelope(&id, "identify", traits, who, purpose, ids), &id)?;
         Ok(true)
+    }
+
+    /// Stored consent of the person `subject` belongs to (`GET /v1/consent/{subject}`): answers
+    /// recorded on any linked id count; per scope the newest answer wins and a denial wins a tie.
+    /// Returns `{subject, ids, found, purposes, denied, answers, receipts}`.
+    pub fn consent(&self, subject: &str) -> Result<Value> {
+        Ok(self.send("GET", &subject_path(routes::CONSENT, subject), None, "")?.unwrap_or(Value::Null))
     }
 
     /// Withdraws purposes for `subject`: collection stops and derived data is dropped.
@@ -621,7 +698,7 @@ impl Client {
         let res = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(status, r)) => {
-                return Err(Error::Http { status, body: r.into_string().unwrap_or_default() })
+                return Err(Error::Http { status, body: r.into_string().unwrap_or_default(), retry_after: None })
             }
             Err(e) => return Err(Error::Transport(e.to_string())),
         };
@@ -841,7 +918,7 @@ impl Client {
                 Err(ureq::Error::Status(status, r))
                     if (400..500).contains(&status) && status != 429 =>
                 {
-                    return Err(Error::Http { status, body: r.into_string().unwrap_or_default() });
+                    return Err(Error::Http { status, body: r.into_string().unwrap_or_default(), retry_after: None });
                 }
                 Ok(r) if r.status() == 200 => {
                     let mut reader = r.into_reader();
@@ -1025,6 +1102,23 @@ impl Client {
             buf: Default::default(),
             done: false,
         }
+    }
+
+    /// The management jobs API: every long-running operation reports its status here.
+    pub fn jobs(&self) -> Jobs<'_> {
+        Jobs { client: self }
+    }
+
+    /// GET /consent/tombstones: the erasure tombstone of a subject.
+    pub fn tombstone(&self, subject: &str) -> Result<Value> {
+        let url = self.mgmt("/consent/tombstones", &[("subject", Some(subject))]);
+        Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// DELETE /consent/tombstones: lifts a subject's tombstone, with a reason.
+    pub fn lift_tombstone(&self, subject: &str, reason: &str) -> Result<Value> {
+        let url = self.mgmt("/consent/tombstones", &[("subject", Some(subject))]);
+        Ok(self.send("DELETE", &url, Some(&json!({"reason": reason})), "")?.unwrap_or(Value::Null))
     }
 
     /// GET /billing, including `devLookups {used, limit}`.

@@ -121,6 +121,67 @@ fn recommend_conformance() {
     }
 }
 
+fn key_of(call: &Value, k: &str) -> String {
+    call[k].as_str().unwrap_or_default().to_string()
+}
+
+fn mgmt_client(replies: Vec<(u16, Value)>) -> (Client, Arc<Mutex<Vec<Value>>>) {
+    let (url, seen) = serve(replies);
+    let cl = Client::new(Options {
+        base_url: url.clone(),
+        client_id: "i".into(),
+        client_secret: "s".into(),
+        token_url: format!("{url}/api/oauth/token"),
+        org: "o1".into(),
+        sleep: |_| {},
+        ..Default::default()
+    })
+    .unwrap();
+    (cl, seen)
+}
+
+#[test]
+fn jobs_list_get_cancel_use_the_jobs_routes() {
+    let (cl, seen) = mgmt_client(vec![
+        (200, json!({"items": [], "total": 0, "nextCursor": null})),
+        (200, json!({"id": "j/1", "status": "running"})),
+        (200, json!({"id": "j1", "status": "cancelled"})),
+    ]);
+    cl.jobs().list(&[("kind", "events.import"), ("status", "running"), ("limit", "10")]).unwrap();
+    cl.jobs().get("j/1").unwrap();
+    assert_eq!(cl.jobs().cancel("j1").unwrap()["status"], "cancelled");
+    let s = seen.lock().unwrap();
+    let at = |i: usize| (s[i]["method"].as_str().unwrap().to_string(), s[i]["path"].as_str().unwrap().to_string());
+    assert_eq!(at(0), ("GET".into(), "/api/v1/jobs".into()));
+    assert_eq!(s[0]["query"], json!({"orgId": "o1", "kind": "events.import", "status": "running", "limit": "10"}));
+    assert_eq!(at(1), ("GET".into(), "/api/v1/jobs/j%2F1".into()));
+    assert_eq!(at(2), ("POST".into(), "/api/v1/jobs/j1/cancel".into()));
+}
+
+#[test]
+fn jobs_wait_polls_until_the_job_has_ended() {
+    let (cl, seen) = mgmt_client(vec![
+        (200, json!({"id": "j1", "status": "queued"})),
+        (200, json!({"id": "j1", "status": "running"})),
+        (200, json!({"id": "j1", "status": "succeeded", "result": {"rows": 3}})),
+    ]);
+    let job = cl.jobs().wait("j1", None, Some(std::time::Duration::from_millis(1))).unwrap();
+    assert_eq!(job["status"], "succeeded");
+    assert_eq!(job["result"]["rows"], 3);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn jobs_wait_fails_with_job_wait_timeout_while_running() {
+    let (cl, _) = mgmt_client((0..50).map(|_| (200, json!({"id": "j1", "status": "running"}))).collect());
+    let e = cl
+        .jobs()
+        .wait("j1", Some(std::time::Duration::from_millis(0)), Some(std::time::Duration::from_millis(1)))
+        .unwrap_err();
+    assert_eq!(e.code().as_deref(), Some("job_wait_timeout"));
+    assert!(matches!(e, bivrotha::Error::Http { status: 0, .. }));
+}
+
 #[test]
 fn management_conformance() {
     for c in section("management") {
@@ -154,6 +215,8 @@ fn management_conformance() {
                 cl.paginate(call["path"].as_str().unwrap(), &pq).collect::<bivrotha::Result<Vec<_>>>().map(Value::from)
             }
             "billing" => cl.billing(),
+            "tombstone.get" => cl.tombstone(&key_of(call, "subject")),
+            "tombstone.lift" => cl.lift_tombstone(&key_of(call, "subject"), &key_of(call, "reason")),
             "vocabulary.install" => cl.install_vocabulary(call["version"].as_str(), call["merge"] == true),
             op => panic!("{name}: unknown op {op}"),
         };
