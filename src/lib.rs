@@ -131,9 +131,13 @@ impl Error {
         j.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
     }
 
-    /// The API error code (`invalid_request`, ...), or `http_<status>` when the body has none.
+    /// The API error code (`invalid_request`, `plan_upgrade_required`, `server_only`, ...), or
+    /// `http_<status>` when the body has none. A field rule `invalid_cursor` makes it `invalid_cursor`.
     pub fn code(&self) -> Option<String> {
         let (status, _) = self.api()?;
+        if self.fields().iter().any(|(_, r)| r == "invalid_cursor") {
+            return Some("invalid_cursor".into());
+        }
         Some(self.api_str("error").or_else(|| self.api_str("code")).unwrap_or_else(|| format!("http_{status}")))
     }
 
@@ -167,6 +171,25 @@ impl Error {
         self.api_str("docs")
     }
 
+    /// 402 `plan_upgrade_required`: the plan that unlocks the feature.
+    pub fn required_plan(&self) -> Option<String> {
+        self.api_str("requiredPlan")
+    }
+
+    /// 402 `plan_upgrade_required`: the feature the plan lacks.
+    pub fn feature(&self) -> Option<String> {
+        self.api_str("feature")
+    }
+
+    pub fn is_plan_upgrade_required(&self) -> bool {
+        self.code().as_deref() == Some("plan_upgrade_required")
+    }
+
+    /// A stale or foreign list cursor: restart the listing without one.
+    pub fn is_invalid_cursor(&self) -> bool {
+        self.code().as_deref() == Some("invalid_cursor")
+    }
+
     /// True for 408, 429 and 5xx.
     pub fn retryable(&self) -> bool {
         matches!(self, Error::Http { status, .. } if *status == 408 || *status == 429 || *status >= 500)
@@ -174,6 +197,46 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Blocking iterator over every item of a management list; see [`Client::paginate`].
+/// Yields `Err` once and stops when a page fails.
+pub struct Pages<'a> {
+    client: &'a Client,
+    path: String,
+    query: Vec<(String, String)>,
+    cursor: Option<String>,
+    buf: std::collections::VecDeque<Value>,
+    done: bool,
+}
+
+impl Iterator for Pages<'_> {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.buf.is_empty() {
+            if self.done {
+                return None;
+            }
+            let mut q: Vec<(&str, Option<&str>)> = self.query.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))).collect();
+            q.push(("cursor", self.cursor.as_deref()));
+            let page = match self.client.send("GET", &self.client.mgmt(&self.path, &q), None, "") {
+                Ok(p) => p.unwrap_or(Value::Null),
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            };
+            for k in ["items", "rows", "members", "nodes"] {
+                if let Some(a) = page.get(k).and_then(Value::as_array) {
+                    self.buf.extend(a.iter().cloned());
+                }
+            }
+            self.cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+            self.done = self.cursor.is_none();
+        }
+        self.buf.pop_front().map(Ok)
+    }
+}
 
 pub struct Client {
     o: Options,
@@ -905,6 +968,71 @@ impl Client {
         } else {
             format!("{base}/api/v1{path}?{qs}")
         }
+    }
+
+    /// GET /aspects, one page `{items, total, nextCursor}`. `query`: `search`, `domain`, `sensitivity`,
+    /// `limit`, `cursor`.
+    pub fn aspects(&self, query: &[(&str, &str)]) -> Result<Value> {
+        let q: Vec<_> = query.iter().map(|(k, v)| (*k, Some(*v))).collect();
+        Ok(self.send("GET", &self.mgmt("/aspects", &q), None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// Every aspect matching `query` (any `cursor` is ignored), fetched page by page as you iterate.
+    pub fn aspects_all(&self, query: &[(&str, &str)]) -> Pages<'_> {
+        let q: Vec<_> = query.iter().copied().filter(|(k, _)| *k != "cursor").collect();
+        self.paginate("/aspects", &q)
+    }
+
+    /// GET /aspects/{key} with `relations` and `graph`; `depth` 1 or 2 (None = server default).
+    pub fn aspect(&self, key: &str, depth: Option<u8>) -> Result<Value> {
+        let d = depth.map(|d| d.to_string());
+        let url = self.mgmt(&format!("/aspects/{}", pct(key)), &[("depth", d.as_deref())]);
+        Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// GET /aspects/domains: `{items: [{domain, scope, aspects}]}`.
+    pub fn aspect_domains(&self) -> Result<Value> {
+        Ok(self.send("GET", &self.mgmt("/aspects/domains", &[]), None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// PUT /aspects/{key}/override with `{disabled?, label?, purposes?, explicitConsent?}` (null clears a field).
+    pub fn set_aspect_override(&self, key: &str, over: &Value) -> Result<Value> {
+        let url = self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]);
+        Ok(self.send("PUT", &url, Some(over), "")?.unwrap_or(Value::Null))
+    }
+
+    /// DELETE /aspects/{key}/override: back to the standard aspect.
+    pub fn clear_aspect_override(&self, key: &str) -> Result<()> {
+        self.send("DELETE", &self.mgmt(&format!("/aspects/{}/override", pct(key)), &[]), None, "")?;
+        Ok(())
+    }
+
+    /// Lazily pages through any management list (`/audiences`, `/aspects`, ...) until `nextCursor` is
+    /// null, keeping `query` (sort, `filter[x]`, limit) and adding the cursor. Yields each item.
+    pub fn paginate(&self, path: &str, query: &[(&str, &str)]) -> Pages<'_> {
+        Pages {
+            client: self,
+            path: path.to_string(),
+            query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            cursor: None,
+            buf: Default::default(),
+            done: false,
+        }
+    }
+
+    /// GET /billing, including `devLookups {used, limit}`.
+    pub fn billing(&self) -> Result<Value> {
+        Ok(self.send("GET", &self.mgmt("/billing", &[]), None, "")?.unwrap_or(Value::Null))
+    }
+
+    /// POST /schemas/vocabulary (`version` None = "v1"); `merge` also adds the vocabulary's missing
+    /// optional fields to events the org registered. Returns `{vocabulary, events}`.
+    pub fn install_vocabulary(&self, version: Option<&str>, merge: bool) -> Result<Value> {
+        let url = self.mgmt(
+            "/schemas/vocabulary",
+            &[("version", Some(version.unwrap_or("v1"))), ("merge", merge.then_some("true"))],
+        );
+        Ok(self.send("POST", &url, None, "")?.unwrap_or(Value::Null))
     }
 
     /// DELETE /events by subject, event id or time range; `dry_run` counts without deleting.

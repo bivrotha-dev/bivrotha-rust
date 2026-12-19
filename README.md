@@ -52,8 +52,23 @@ let r = c.recommend(&json!({"subject": "u1", "slot": "home", "limit": 5}))?;
 | `token_url`                                                   | Client-credentials endpoint, default `https://app.bivrotha.com/api/oauth/token`                                          |
 | `normalize_contact`, `uuid_v7`                                | Helpers                                                                                                                  |
 
+Management API (`/api/v1` on the host `token_url` points at; needs `client_id`/`client_secret`):
+
+```rust,ignore
+let page = client.aspects(&[("domain", "demographics"), ("limit", "50")])?;
+for a in client.paginate("/audiences", &[("sort", "-createdAt")]) {
+    let a = a?; // stops after the first error
+}
+client.set_aspect_override("demographics.age_band", &json!({"label": "Age group"}))?;
+```
+
+Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_override`, `billing`
+(with `devLookups`), `install_vocabulary(Some("v1"), merge)`, `delete_events`, `refund`, `refunds`,
+`catalog_upsert`. `recommend` results carry `removed: [{id, reason}]`.
+
 Errors: `Error::Http { status, body }` for API failures; `code()`, `message()`, `fields()`,
-`request_id()`, `docs()` and `retryable()` read the API error shape. 429 and 5xx are retried first.
+`request_id()`, `docs()` and `retryable()` read the API error shape; `is_plan_upgrade_required()`
+with `required_plan()`/`feature()` (402) and `is_invalid_cursor()` (restart the listing). 429 and 5xx are retried first.
 
 ## Compatibility and support
 
