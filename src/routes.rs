@@ -28,6 +28,7 @@ pub const PROFILE_LOOKUP: &str = "/v1/profiles/lookup";
 pub const BULK_IMPORT: &str = "/v1/import";
 pub const SEGMENT_MEMBERSHIP: &str = "/v1/segments/{segment}/membership/{subject}";
 pub const CONSENT: &str = "/v1/consent/{subject}";
+pub const FLAGS_USAGE: &str = "/v1/flags/usage";
 pub const VISITOR_TOKENS_REVOKE: &str = "/v1/visitor-tokens/revoke";
 pub const APP_CHALLENGE: &str = "/v1/app-tokens/challenge";
 pub const APP_TOKENS: &str = "/v1/app-tokens";
