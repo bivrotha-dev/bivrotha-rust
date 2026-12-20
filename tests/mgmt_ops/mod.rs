@@ -128,6 +128,8 @@ pub fn call(cl: &Client, c: &Value) -> Option<bivrotha::Result<Value>> {
         "catalogs.complements.get" => cl.catalogs_complements_get(&rest(c, &[])),
         "catalogs.complements.put" => cl.catalogs_complements_put(&rest(c, &[])),
         "catalogs.complements.delete" => cl.catalogs_complements_delete(&rest(c, &[])),
+        "computedTraits.update" => cl.computed_traits_update(&rest(c, &[])),
+        "predictions.create" => cl.predictions_create(&c["model"]),
         _ => return None,
     })
 }

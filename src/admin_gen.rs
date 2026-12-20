@@ -522,4 +522,14 @@ impl Client {
     pub fn catalogs_complements_delete(&self, params: &Value) -> Result<Value> {
         self.mgmt_call("DELETE", "/catalogs/complements", &[], params, &MgmtOpt { body: Body::None, ..NONE })
     }
+
+    /// PUT /computed-traits; the decoded JSON.
+    pub fn computed_traits_update(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("PUT", "/computed-traits", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// POST /predictions; the decoded JSON.
+    pub fn predictions_create(&self, model: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/predictions", &[], model, &MgmtOpt { body: Body::Whole, ..NONE })
+    }
 }
