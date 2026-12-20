@@ -152,7 +152,7 @@ pub fn call(cl: &Client, c: &Value) -> Option<bivrotha::Result<Value>> {
         "billing.portal" => cl.billing_portal(&rest(c, &[])),
         "billing.changePlan" => cl.billing_change_plan(&rest(c, &[])),
         "billing.estimate" => cl.billing_estimate(&rest(c, &[])),
-        "billing.usageExport" => cl.billing_usage_export(&c["args"]),
+        "billing.usageExport" => cl.billing_usage_export(&rest(c, &[])),
         "alertKinds.list" => cl.alert_kinds_list(&rest(c, &[])),
         "orgs.get" => cl.orgs_get(s(c, "orgId"), &rest(c, &["orgId"])),
         "orgs.update" => cl.orgs_update(s(c, "orgId"), &c["body"]),
