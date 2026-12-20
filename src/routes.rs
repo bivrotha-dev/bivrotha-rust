@@ -40,6 +40,7 @@ pub const TRAITS_BATCH: &str = "/v1/traits/batch";
 pub const ALIAS_BATCH: &str = "/v1/alias/batch";
 pub const PREDICTION_SCORES_LOOKUP: &str = "/v1/predictions/scores/lookup";
 pub const WHOAMI: &str = "/v1/whoami";
+pub const RECOMMEND_BATCH: &str = "/v1/recommend/batch";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
 pub const IMPORT_STATUS: &str = "/v1/import/status";
