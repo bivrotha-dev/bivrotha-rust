@@ -43,6 +43,7 @@ pub const PREDICTION_SCORES_LOOKUP: &str = "/v1/predictions/scores/lookup";
 pub const WHOAMI: &str = "/v1/whoami";
 pub const PROFILE_WEARERS: &str = "/v1/profiles/{subject}/wearers";
 pub const PROFILE_WEARER: &str = "/v1/profiles/{subject}/wearers/{wearer}";
+pub const PROFILE_FIXTURES: &str = "/v1/profiles/fixtures";
 pub const RECOMMEND_BATCH: &str = "/v1/recommend/batch";
 pub const PROFILE_CONTACTS: &str = "/v1/profiles/{subject}/contacts";
 pub const PROFILE_CONTACT: &str = "/v1/profiles/{subject}/contacts/{id}";
