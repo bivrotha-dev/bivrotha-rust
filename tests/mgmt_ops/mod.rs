@@ -125,6 +125,9 @@ pub fn call(cl: &Client, c: &Value) -> Option<bivrotha::Result<Value>> {
         "recommend.bulk.get" => cl.recommend_bulk_get(s(c, "id"), &rest(c, &["id"])),
         "recommend.bulk.list" => cl.recommend_bulk_list(&rest(c, &[])),
         "recommend.bulk.cancel" => cl.recommend_bulk_cancel(s(c, "id"), &rest(c, &["id"])),
+        "catalogs.complements.get" => cl.catalogs_complements_get(&rest(c, &[])),
+        "catalogs.complements.put" => cl.catalogs_complements_put(&rest(c, &[])),
+        "catalogs.complements.delete" => cl.catalogs_complements_delete(&rest(c, &[])),
         _ => return None,
     })
 }

@@ -507,4 +507,19 @@ impl Client {
     pub fn recommend_bulk_cancel(&self, id: &str, params: &Value) -> Result<Value> {
         self.mgmt_call("DELETE", "/recommend/bulk/{}", &[id], params, &MgmtOpt { body: Body::None, ..NONE })
     }
+
+    /// GET /catalogs/complements; the decoded JSON.
+    pub fn catalogs_complements_get(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/catalogs/complements", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// PUT /catalogs/complements; the decoded JSON.
+    pub fn catalogs_complements_put(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("PUT", "/catalogs/complements", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// DELETE /catalogs/complements; the decoded JSON.
+    pub fn catalogs_complements_delete(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("DELETE", "/catalogs/complements", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
 }
