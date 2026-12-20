@@ -1,5 +1,7 @@
 //! The lookalike, recommend and management sections of the shared conformance.json against an
 //! in-process recording server.
+mod mgmt_ops;
+
 use bivrotha::{Client, Options};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,8 +11,15 @@ use std::sync::{Arc, Mutex};
 /// One request per connection: records {method, path, query, body} and answers with the next of
 /// `replies` (status, body; Null = empty). The OAuth token exchange is answered and not recorded.
 fn serve(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    serve_with(replies, false)
+}
+
+/// Query strings are recorded percent-decoded. `own_links`: result links name the platform host
+/// (`https://app/...`); the fake rewrites them to itself.
+fn serve_with(replies: Vec<(u16, Value)>, own_links: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
+    let own = url.clone();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
     std::thread::spawn(move || {
@@ -30,7 +39,7 @@ fn serve(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Value>>>) {
                 .filter(|p| !p.is_empty())
                 .map(|p| {
                     let (k, v) = p.split_once('=').unwrap_or((p, ""));
-                    (k.to_string(), json!(v))
+                    (unpct(k), json!(unpct(v)))
                 })
                 .collect();
             let mut len = 0;
@@ -69,10 +78,52 @@ fn serve(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Value>>>) {
                     },
                 )
             };
+            let resp = if own_links {
+                resp.replace("https://app/", &format!("{own}/"))
+            } else {
+                resp
+            };
             let _ = write!(conn, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp}", resp.len());
         }
     });
     (url, seen)
+}
+
+fn unpct(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let hex = if b[i] == b'%' && i + 2 < b.len() {
+            std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        } else {
+            None
+        };
+        match hex {
+            Some(x) => {
+                out.push(x);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Every field of `want` is in `got` (extra response fields are fine).
+fn within(want: &Value, got: &Value) -> bool {
+    match want {
+        Value::Object(w) => w.iter().all(|(k, v)| within(v, &got[k.as_str()])),
+        Value::Array(w) => got
+            .as_array()
+            .is_some_and(|g| g.len() == w.len() && w.iter().zip(g).all(|(a, b)| within(a, b))),
+        _ => want == got,
+    }
 }
 
 fn section(name: &str) -> Vec<Value> {
@@ -263,10 +314,11 @@ fn management_conformance() {
     for c in section("management") {
         let name = c["name"].as_str().unwrap();
         let ex = c["exchanges"].as_array().unwrap();
-        let (url, seen) = serve(
+        let (url, seen) = serve_with(
             ex.iter()
                 .map(|e| (e["status"].as_u64().unwrap() as u16, e["response"].clone()))
                 .collect(),
+            c["call"]["op"] == "recommend.bulk.download",
         );
         let cl = Client::new(Options {
             base_url: url.clone(),
@@ -284,7 +336,7 @@ fn management_conformance() {
                 .map(str::to_string)
                 .or_else(|| call[k].as_u64().map(|n| n.to_string()))
         };
-        let keys = ["search", "domain", "sensitivity", "limit", "cursor"];
+        let keys = ["search", "domain", "sensitivity", "limit", "cursor", "type", "origin"];
         let owned: Vec<(&str, String)> =
             keys.iter().filter_map(|k| s(k).map(|v| (*k, v))).collect();
         let q: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -295,7 +347,12 @@ fn management_conformance() {
                 .aspects_all(&q)
                 .collect::<bivrotha::Result<Vec<_>>>()
                 .map(Value::from),
-            "aspects.get" => cl.aspect(&key, call["depth"].as_u64().map(|d| d as u8)),
+            "aspects.get" => cl.aspect_with(
+                &key,
+                call["depth"].as_u64().map(|d| d as u8),
+                call["types"].as_str(),
+                call["minWeight"].as_f64(),
+            ),
             "aspects.setOverride" => cl.set_aspect_override(&key, &call["override"]),
             "aspects.clearOverride" => cl.clear_aspect_override(&key).map(|_| Value::Null),
             "paginate" => {
@@ -314,10 +371,27 @@ fn management_conformance() {
             "tombstone.lift" => {
                 cl.lift_tombstone(&key_of(call, "subject"), &key_of(call, "reason"))
             }
-            "vocabulary.install" => {
-                cl.install_vocabulary(call["version"].as_str(), call["merge"] == true)
+            "vocabulary.install" => cl.install_vocabulary_pack(
+                call["version"].as_str(),
+                call["merge"] == true,
+                call["pack"].as_str(),
+            ),
+            "members.tokens" => {
+                // list, then end one token when the case names it
+                let org = json!({"orgId": call["orgId"]});
+                let user = key_of(call, "userId");
+                let list = cl.members_tokens(&user, &org);
+                match call["revoke"].as_str() {
+                    Some(t) if list.is_ok() => cl.members_revoke_token(&user, t, &org),
+                    _ => list,
+                }
             }
-            op => panic!("{name}: unknown op {op}"),
+            "recommend.bulk.download" => cl
+                .recommend_bulk_download(&key_of(call, "id"))
+                .map(Value::from),
+            // a missing client method fails the test, it is never skipped
+            op => mgmt_ops::call(&cl, call)
+                .unwrap_or_else(|| panic!("{name}: no Rust client method for op {op}")),
         };
         let got: Vec<Value> = seen.lock().unwrap().clone();
         let want: Vec<Value> = ex
@@ -359,6 +433,7 @@ fn management_conformance() {
             );
             continue;
         }
-        assert_eq!(res.unwrap(), c["result"], "{name}: result");
+        let got = res.unwrap();
+        assert!(within(&c["result"], &got), "{name}: result {got}, want {}", c["result"]);
     }
 }

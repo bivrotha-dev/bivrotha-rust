@@ -4,6 +4,8 @@
 //! and only events whose purpose is granted leave the process.
 #![doc = include_str!("../README.md")]
 
+mod admin;
+mod admin_gen;
 pub mod alias;
 pub mod event_id;
 pub mod flags;
@@ -344,7 +346,7 @@ impl Iterator for Pages<'_> {
                     return Some(Err(e));
                 }
             };
-            for k in ["items", "rows", "members", "nodes"] {
+            for k in ["items", "rows", "members", "nodes", "profiles"] {
                 if let Some(a) = page.get(k).and_then(Value::as_array) {
                     self.buf.extend(a.iter().cloned());
                 }
@@ -353,6 +355,12 @@ impl Iterator for Pages<'_> {
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .filter(|c| !c.is_empty())
+                .or_else(|| {
+                    // profile export answers `next`
+                    page.get("next")
+                        .and_then(Value::as_str)
+                        .filter(|c| !c.is_empty())
+                })
                 .map(str::to_string);
             self.done = self.cursor.is_none();
         }
@@ -1559,7 +1567,8 @@ impl Client {
             .next()
             .unwrap_or("")
             .trim_end_matches('/');
-        let org = [("orgId", Some(self.o.org.as_str()))]; // orgId first, like the py SDK
+        let own = q.iter().any(|(k, _)| *k == "orgId"); // a call that names its own orgId wins
+        let org = [("orgId", if own { None } else { Some(self.o.org.as_str()) })]; // orgId first, like the py SDK
         let present: Vec<_> = org
             .iter()
             .chain(q)
@@ -1595,10 +1604,27 @@ impl Client {
 
     /// GET /aspects/{key} with `relations` and `graph`; `depth` 1 or 2 (None = server default).
     pub fn aspect(&self, key: &str, depth: Option<u8>) -> Result<Value> {
+        self.aspect_with(key, depth, None, None)
+    }
+
+    /// [`Client::aspect`] narrowed to relation kinds (`types`, comma-separated, e.g.
+    /// `"correlates_with,derived_from"`) and to edges of at least `min_weight`.
+    pub fn aspect_with(
+        &self,
+        key: &str,
+        depth: Option<u8>,
+        types: Option<&str>,
+        min_weight: Option<f64>,
+    ) -> Result<Value> {
         let d = depth.map(|d| d.to_string());
+        let w = min_weight.map(|w| w.to_string());
         let url = self.mgmt(
             &format!("/aspects/{}", pct(key)),
-            &[("depth", d.as_deref())],
+            &[
+                ("depth", d.as_deref()),
+                ("types", types),
+                ("minWeight", w.as_deref()),
+            ],
         );
         Ok(self.send("GET", &url, None, "")?.unwrap_or(Value::Null))
     }
@@ -1674,11 +1700,23 @@ impl Client {
     /// POST /schemas/vocabulary (`version` None = "v1"); `merge` also adds the vocabulary's missing
     /// optional fields to events the org registered. Returns `{vocabulary, events}`.
     pub fn install_vocabulary(&self, version: Option<&str>, merge: bool) -> Result<Value> {
+        self.install_vocabulary_pack(version, merge, None)
+    }
+
+    /// [`Client::install_vocabulary`] for one named `pack` (`core`, `app_lifecycle`, `live_commerce`,
+    /// `marketplace`); an unknown pack is a 404 `unknown_pack`.
+    pub fn install_vocabulary_pack(
+        &self,
+        version: Option<&str>,
+        merge: bool,
+        pack: Option<&str>,
+    ) -> Result<Value> {
         let url = self.mgmt(
             "/schemas/vocabulary",
             &[
                 ("version", Some(version.unwrap_or("v1"))),
                 ("merge", merge.then_some("true")),
+                ("pack", pack),
             ],
         );
         Ok(self.send("POST", &url, None, "")?.unwrap_or(Value::Null))
