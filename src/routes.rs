@@ -44,6 +44,7 @@ pub const EMBED_TOKENS: &str = "/v1/embed-tokens";
 pub const WHOAMI: &str = "/v1/whoami";
 pub const PROFILE_WEARERS: &str = "/v1/profiles/{subject}/wearers";
 pub const PROFILE_WEARER: &str = "/v1/profiles/{subject}/wearers/{wearer}";
+pub const PROFILE_NEXT_QUESTIONS: &str = "/v1/profiles/{subject}/next-questions";
 pub const PROFILE_FIXTURES: &str = "/v1/profiles/fixtures";
 pub const PROFILE_WHY_NOT: &str = "/v1/profiles/{subject}/why-not";
 pub const RECOMMEND_BATCH: &str = "/v1/recommend/batch";
