@@ -28,6 +28,7 @@ c.track(&Event {
     props: json!({"total": 42}).as_object().cloned().unwrap_or_default(),
     subject: Subject { account_id: "u1".into(), ..Default::default() },
     purpose: String::new(), // empty = "analytics"
+    ..Default::default()
 })?;
 let f = c.features("u1", &["intent"], "personalization")?;
 // the one recommend body (docs/recommendations.md)
