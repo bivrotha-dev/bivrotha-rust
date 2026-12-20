@@ -126,8 +126,8 @@ pub fn matches(c: &Value, ctx: &Value) -> bool {
     };
     let missing = actual.is_null();
     match op {
-        "exists" => return !missing,
-        "not_exists" => return missing,
+        "exists" | "known" => return !missing,
+        "not_exists" | "unknown" => return missing,
         _ => {}
     }
     let wants: Vec<&Value> = match want {
