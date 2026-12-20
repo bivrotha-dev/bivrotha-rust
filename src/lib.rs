@@ -49,6 +49,40 @@ pub struct Subject {
     pub anonymous_id: String,
 }
 
+/// One entry of the `sizes` preference (PF-72): a size in one garment domain. At most 100 entries,
+/// none twice. `domain` is shoes (or footwear), tops, bottoms, dresses or outerwear; `value` is the
+/// size as written in its system (1 to 32 characters); `system` is us, uk, eu, fr, it, jp, au, intl,
+/// alpha, cm, in or mondopoint (empty: the catalog's or org's system is assumed); `scale` is mens,
+/// womens, kids or unisex (empty: the domain's default table). `width` and `length` are kept, not
+/// compared. Empty strings are left out of the request.
+#[derive(Clone, Debug, Default)]
+pub struct SizeEntry {
+    pub domain: String,
+    pub value: String,
+    pub system: String,
+    pub scale: String,
+    pub width: String,
+    pub length: String,
+}
+
+impl SizeEntry {
+    /// The wire form of the entry.
+    pub fn to_value(&self) -> Value {
+        let mut o = json!({ "domain": self.domain, "value": self.value });
+        for (k, v) in [
+            ("system", &self.system),
+            ("scale", &self.scale),
+            ("width", &self.width),
+            ("length", &self.length),
+        ] {
+            if !v.is_empty() {
+                o[k] = json!(v);
+            }
+        }
+        o
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Contact {
     pub email: String,
@@ -1257,6 +1291,12 @@ impl Client {
         let path = subject_path(routes::PROFILE_PREFERENCES, subject);
         self.send("PUT", &path, Some(&json!({ "values": values })), &uuid_v7())?;
         Ok(true)
+    }
+
+    /// Sets the `sizes` preference: the person's sizes per garment domain and sizing system.
+    pub fn set_sizes(&self, subject: &str, sizes: &[SizeEntry]) -> Result<bool> {
+        let list: Vec<Value> = sizes.iter().map(SizeEntry::to_value).collect();
+        self.set_preferences(subject, &json!({ "sizes": list }))
     }
 
     pub fn clear_preferences(&self, subject: &str) -> Result<Value> {

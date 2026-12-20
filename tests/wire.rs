@@ -1,6 +1,8 @@
 //! Event ids, trace context, alias batch, waited writes, batch defaults and receipts against an
 //! in-process fake edge that answers from a queue.
-use bivrotha::{event_id_from, AliasPair, BatchDefaults, Client, Event, Options, Subject};
+use bivrotha::{
+    event_id_from, AliasPair, BatchDefaults, Client, Event, Options, SizeEntry, Subject,
+};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -78,6 +80,35 @@ fn ev(name: &str) -> Event {
         },
         ..Default::default()
     }
+}
+
+#[test]
+fn set_sizes_sends_entries_without_unset_keys() {
+    let (url, seen) = serve(vec![(200, json!({}))]);
+    let c = client(&url, &["personalization"], "");
+    let sizes = [
+        SizeEntry {
+            domain: "shoes".into(),
+            value: "10.5".into(),
+            system: "us".into(),
+            scale: "mens".into(),
+            ..Default::default()
+        },
+        SizeEntry {
+            domain: "tops".into(),
+            value: "M".into(),
+            ..Default::default()
+        },
+    ];
+    assert!(c.set_sizes("u_1", &sizes).unwrap());
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0].1,
+        json!({"values": {"sizes": [
+            {"domain": "shoes", "value": "10.5", "system": "us", "scale": "mens"},
+            {"domain": "tops", "value": "M"},
+        ]}})
+    );
 }
 
 #[test]
