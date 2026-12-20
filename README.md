@@ -81,7 +81,7 @@ Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_overri
 Errors: `Error::Http { status, body, retry_after }` for API failures (`retry_after()` reads `Retry-After`; a 429
 `erase_rate_limited` on `revoke` with `erase` is returned at once, never retried); `code()`, `message()`, `fields()`,
 `request_id()`, `docs()` and `retryable()` read the API error shape; `is_plan_upgrade_required()`
-with `required_plan()`/`feature()` (402) and `is_invalid_cursor()` (restart the listing). 429 and 5xx are retried first.
+with `required_plan()`/`feature()` (402) and `is_invalid_cursor()` (restart the listing), `is_quota_exceeded()` with `meter()`/`scope()`/`limit()`/`used()`/`resets_at()`/`upgrade_url()` (429 `quota_exceeded`, never retried). 429 and 5xx are retried first.
 
 ## Compatibility and support
 
