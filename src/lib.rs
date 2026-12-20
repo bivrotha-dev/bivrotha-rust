@@ -226,6 +226,41 @@ impl Error {
         self.code().as_deref() == Some("plan_upgrade_required")
     }
 
+    /// 429 `quota_exceeded`: the plan's quota is used up until `resets_at()`; never retried.
+    pub fn is_quota_exceeded(&self) -> bool {
+        self.code().as_deref() == Some("quota_exceeded")
+    }
+
+    /// 429 `quota_exceeded`: the metered quantity, e.g. `accepted_events`.
+    pub fn meter(&self) -> Option<String> {
+        self.api_str("meter")
+    }
+
+    /// 429 `quota_exceeded`: `plan` or `dev_allowance`.
+    pub fn scope(&self) -> Option<String> {
+        self.api_str("scope")
+    }
+
+    /// 429 `quota_exceeded`: the quota.
+    pub fn limit(&self) -> Option<u64> {
+        self.api()?.1.get("limit")?.as_u64()
+    }
+
+    /// 429 `quota_exceeded`: what was used.
+    pub fn used(&self) -> Option<u64> {
+        self.api()?.1.get("used")?.as_u64()
+    }
+
+    /// 429 `quota_exceeded`: the RFC 3339 instant the meter starts again.
+    pub fn resets_at(&self) -> Option<String> {
+        self.api_str("resetsAt")
+    }
+
+    /// 429 `quota_exceeded`: the billing page.
+    pub fn upgrade_url(&self) -> Option<String> {
+        self.api_str("upgradeUrl")
+    }
+
     /// A stale or foreign list cursor: restart the listing without one.
     pub fn is_invalid_cursor(&self) -> bool {
         self.code().as_deref() == Some("invalid_cursor")
@@ -236,7 +271,10 @@ impl Error {
     pub fn retryable(&self) -> bool {
         match self {
             Error::Http { status, .. } => {
-                if self.code().as_deref() == Some("erase_rate_limited") {
+                if matches!(
+                    self.code().as_deref(),
+                    Some("erase_rate_limited" | "quota_exceeded")
+                ) {
                     return false;
                 }
                 match self

@@ -96,3 +96,39 @@ fn erase_rate_limited_is_not_retryable_and_keeps_retry_after() {
     };
     assert_eq!(h.retry_after(), Some(2));
 }
+
+#[test]
+fn quota_exceeded_is_not_retryable_and_exposes_the_quota() {
+    let e = Error::Http {
+        status: 429,
+        body: r#"{"error":"quota_exceeded","meter":"accepted_events","scope":"plan","limit":100000,"used":100000,"resetsAt":"2027-01-01T00:00:00Z","upgradeUrl":"https://app.bivrotha.com/billing?orgId=o1","retryable":false,"retryAfter":1080000}"#.into(),
+        retry_after: Some(1080000),
+    };
+    assert!(e.is_quota_exceeded());
+    assert_eq!(e.meter().as_deref(), Some("accepted_events"));
+    assert_eq!(e.scope().as_deref(), Some("plan"));
+    assert_eq!(e.limit(), Some(100000));
+    assert_eq!(e.used(), Some(100000));
+    assert_eq!(e.resets_at().as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(
+        e.upgrade_url().as_deref(),
+        Some("https://app.bivrotha.com/billing?orgId=o1")
+    );
+    assert_eq!(e.retry_after(), Some(1080000));
+    assert!(!e.retryable());
+    // an older server's body does not say retryable:false
+    let old = Error::Http {
+        status: 429,
+        body: r#"{"error":"quota_exceeded"}"#.into(),
+        retry_after: None,
+    };
+    assert!(!old.retryable());
+    // rate_limited stays retried
+    let rl = Error::Http {
+        status: 429,
+        body: r#"{"error":"rate_limited"}"#.into(),
+        retry_after: None,
+    };
+    assert!(!rl.is_quota_exceeded());
+    assert!(rl.retryable());
+}

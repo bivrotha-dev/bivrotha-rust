@@ -6,6 +6,8 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- `Error::is_quota_exceeded()`, `meter()`, `scope()`, `limit()`, `used()`, `resets_at()` and `upgrade_url()`
+  (OP-45): a 429 `quota_exceeded` is never retried, even when the body lacks `retryable:false`.
 - `jobs()` (management API): `list`, `get`, `cancel` and `wait` for long-running operations; `wait` fails with
   code `job_wait_timeout` when the job is still running at the timeout.
 - `consent(subject)`: the stored consent of the person a subject belongs to (`GET /v1/consent/{subject}`).
