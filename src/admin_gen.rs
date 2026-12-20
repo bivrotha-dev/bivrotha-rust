@@ -532,4 +532,154 @@ impl Client {
     pub fn predictions_create(&self, model: &Value) -> Result<Value> {
         self.mgmt_call("POST", "/predictions", &[], model, &MgmtOpt { body: Body::Whole, ..NONE })
     }
+
+    /// POST /region-moves; the decoded JSON.
+    pub fn region_moves_plan(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/region-moves", &[], params, &MgmtOpt { body: Body::Rest, defaults: r#"{"dryRun":true}"#, ..NONE })
+    }
+
+    /// POST /region-moves/{…}/cancel; the decoded JSON.
+    pub fn region_moves_cancel(&self, id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/region-moves/{}/cancel", &[id], params, &MgmtOpt { body: Body::Rest, query: &["orgId"], ..NONE })
+    }
+
+    /// POST /sandbox/seed; the decoded JSON.
+    pub fn sandbox_seed(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/sandbox/seed", &[], params, &MgmtOpt { body: Body::Rest, query: &["orgId"], ..NONE })
+    }
+
+    /// DELETE /sandbox/seed; the decoded JSON.
+    pub fn sandbox_clear(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("DELETE", "/sandbox/seed", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /legal/network-agreement; the decoded JSON.
+    pub fn legal_network_agreement(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/legal/network-agreement", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// POST /legal/network-agreement; the decoded JSON.
+    pub fn legal_sign_network_agreement(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/legal/network-agreement", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// POST /network/reports; the decoded JSON.
+    pub fn network_report(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/network/reports", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// GET /network/reports; the decoded JSON.
+    pub fn network_reports(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/network/reports", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// PUT /audiences/{…}; the decoded JSON.
+    pub fn audiences_update(&self, id: &str, body: &Value) -> Result<Value> {
+        self.mgmt_call("PUT", "/audiences/{}", &[id], body, &MgmtOpt { body: Body::Whole, ..NONE })
+    }
+
+    /// POST /licenses/{…}/activate; the decoded JSON.
+    pub fn market_activate(&self, license_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/licenses/{}/activate", &[license_id], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// POST /licenses/{…}/exports; the decoded JSON.
+    pub fn market_export_license(&self, license_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/licenses/{}/exports", &[license_id], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// GET /licenses/{…}/insight; the decoded JSON.
+    pub fn market_insight(&self, license_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/licenses/{}/insight", &[license_id], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /licenses/{…}/deliveries; the decoded JSON.
+    pub fn market_deliveries(&self, license_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/licenses/{}/deliveries", &[license_id], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /listings/{…}/licenses; the decoded JSON.
+    pub fn market_listing_licenses(&self, listing_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/listings/{}/licenses", &[listing_id], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /market/ledger; the decoded JSON.
+    pub fn market_ledger(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/market/ledger", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /market/statements; the decoded JSON.
+    pub fn market_statements(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/market/statements", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /billing/profile; the decoded JSON.
+    pub fn billing_profile(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/billing/profile", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// PUT /billing/profile; the decoded JSON.
+    pub fn billing_set_profile(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("PUT", "/billing/profile", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// GET /billing/portal; the decoded JSON.
+    pub fn billing_portal(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/billing/portal", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// POST /billing; the decoded JSON.
+    pub fn billing_change_plan(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/billing", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// POST /billing/estimate; the decoded JSON.
+    pub fn billing_estimate(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/billing/estimate", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// GET /billing/usage-export; the decoded JSON.
+    pub fn billing_usage_export(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/billing/usage-export", &[], params, &MgmtOpt { body: Body::None, defaults: r#"{"format":"json"}"#, ..NONE })
+    }
+
+    /// GET /observability/alert-kinds; the decoded JSON.
+    pub fn alert_kinds_list(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/observability/alert-kinds", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// GET /orgs/{…}; the decoded JSON.
+    pub fn orgs_get(&self, org_id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/orgs/{}", &[org_id], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// PATCH /orgs/{…}; the decoded JSON.
+    pub fn orgs_update(&self, org_id: &str, body: &Value) -> Result<Value> {
+        self.mgmt_call("PATCH", "/orgs/{}", &[org_id], body, &MgmtOpt { body: Body::Whole, ..NONE })
+    }
+
+    /// POST /properties/{…}/promote; the decoded JSON.
+    pub fn properties_promote(&self, id: &str, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/properties/{}/promote", &[id], params, &MgmtOpt { body: Body::Rest, query: &["orgId"], defaults: r#"{"dryRun":true}"#, ..NONE })
+    }
+
+    /// GET /interests/settings; the decoded JSON.
+    pub fn interests_settings_get(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/interests/settings", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// PUT /interests/settings; the decoded JSON.
+    pub fn interests_settings_set(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("PUT", "/interests/settings", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
+    }
+
+    /// GET /aspects/coverage; the decoded JSON.
+    pub fn aspects_coverage(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("GET", "/aspects/coverage", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
+
+    /// POST /aspects/coverage/refresh; the decoded JSON.
+    pub fn aspects_refresh_coverage(&self, params: &Value) -> Result<Value> {
+        self.mgmt_call("POST", "/aspects/coverage/refresh", &[], params, &MgmtOpt { body: Body::None, ..NONE })
+    }
 }

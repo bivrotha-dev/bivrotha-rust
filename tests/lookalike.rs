@@ -335,15 +335,20 @@ fn management_conformance() {
                 .collect(),
             c["call"]["op"] == "recommend.bulk.download",
         );
-        let cl = Client::new(Options {
+        let mut opts = Options {
             base_url: url.clone(),
             client_id: "i".into(),
             client_secret: "s".into(),
             token_url: format!("{url}/api/oauth/token"),
             sleep: |_| {},
             ..Default::default()
-        })
-        .unwrap();
+        };
+        // OP-12: a case may build the client with the data-space environment, sent next to the org
+        if let Some(env) = c["call"]["adminEnvironment"].as_str() {
+            opts.environment = env.to_string();
+            opts.org = c["call"]["orgId"].as_str().unwrap_or_default().to_string();
+        }
+        let cl = Client::new(opts).unwrap();
         let call = &c["call"];
         let s = |k: &str| {
             call[k]

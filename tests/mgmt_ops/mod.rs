@@ -6,6 +6,7 @@ use serde_json::Value;
 fn rest(c: &Value, skip: &[&str]) -> Value {
     let mut m = c.as_object().cloned().unwrap_or_default();
     m.remove("op");
+    m.remove("adminEnvironment");
     for k in skip {
         m.remove(*k);
     }
@@ -130,6 +131,36 @@ pub fn call(cl: &Client, c: &Value) -> Option<bivrotha::Result<Value>> {
         "catalogs.complements.delete" => cl.catalogs_complements_delete(&rest(c, &[])),
         "computedTraits.update" => cl.computed_traits_update(&rest(c, &[])),
         "predictions.create" => cl.predictions_create(&c["model"]),
+        "regionMoves.plan" => cl.region_moves_plan(&rest(c, &[])),
+        "regionMoves.cancel" => cl.region_moves_cancel(s(c, "id"), &rest(c, &["id"])),
+        "sandbox.seed" => cl.sandbox_seed(&rest(c, &[])),
+        "sandbox.clear" => cl.sandbox_clear(&rest(c, &[])),
+        "legal.networkAgreement" => cl.legal_network_agreement(&rest(c, &[])),
+        "legal.signNetworkAgreement" => cl.legal_sign_network_agreement(&rest(c, &[])),
+        "network.report" => cl.network_report(&rest(c, &[])),
+        "network.reports" => cl.network_reports(&rest(c, &[])),
+        "audiences.update" => cl.audiences_update(s(c, "id"), &c["body"]),
+        "market.activate" => cl.market_activate(s(c, "licenseId"), &rest(c, &["licenseId"])),
+        "market.exportLicense" => cl.market_export_license(s(c, "licenseId"), &rest(c, &["licenseId"])),
+        "market.insight" => cl.market_insight(s(c, "licenseId"), &rest(c, &["licenseId"])),
+        "market.deliveries" => cl.market_deliveries(s(c, "licenseId"), &rest(c, &["licenseId"])),
+        "market.listingLicenses" => cl.market_listing_licenses(s(c, "listingId"), &rest(c, &["listingId"])),
+        "market.ledger" => cl.market_ledger(&rest(c, &[])),
+        "market.statements" => cl.market_statements(&rest(c, &[])),
+        "billing.profile" => cl.billing_profile(&rest(c, &[])),
+        "billing.setProfile" => cl.billing_set_profile(&rest(c, &[])),
+        "billing.portal" => cl.billing_portal(&rest(c, &[])),
+        "billing.changePlan" => cl.billing_change_plan(&rest(c, &[])),
+        "billing.estimate" => cl.billing_estimate(&rest(c, &[])),
+        "billing.usageExport" => cl.billing_usage_export(&c["args"]),
+        "alertKinds.list" => cl.alert_kinds_list(&rest(c, &[])),
+        "orgs.get" => cl.orgs_get(s(c, "orgId"), &rest(c, &["orgId"])),
+        "orgs.update" => cl.orgs_update(s(c, "orgId"), &c["body"]),
+        "properties.promote" => cl.properties_promote(s(c, "id"), &rest(c, &["id"])),
+        "interests.settings.get" => cl.interests_settings_get(&rest(c, &[])),
+        "interests.settings.set" => cl.interests_settings_set(&rest(c, &[])),
+        "aspects.coverage" => cl.aspects_coverage(&rest(c, &[])),
+        "aspects.refreshCoverage" => cl.aspects_refresh_coverage(&rest(c, &[])),
         _ => return None,
     })
 }

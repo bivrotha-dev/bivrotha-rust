@@ -117,7 +117,8 @@ pub struct Options {
     pub token_url: String,
     /// How long the flag ruleset is cached before an ETag re-read (default 30 s).
     pub flags_ttl: Duration,
-    /// Overrides the property environment in the flag document.
+    /// Overrides the property environment in the flag document; also the data space of management
+    /// calls (sent as `?environment=`, `prod` is not sent).
     pub environment: String,
     /// Keeps sends that fail transiently in an outbox file here, replayed in order.
     pub offline_dir: Option<PathBuf>,
@@ -1609,8 +1610,15 @@ impl Client {
             .next()
             .unwrap_or("")
             .trim_end_matches('/');
+        // `environment` selects the data space (prod is the default and is not sent); a per-call value wins.
         let own = q.iter().any(|(k, _)| *k == "orgId"); // a call that names its own orgId wins
-        let org = [("orgId", if own { None } else { Some(self.o.org.as_str()) })]; // orgId first, like the py SDK
+        let own_env = q.iter().any(|(k, _)| *k == "environment");
+        let env = (!own_env && !matches!(self.o.environment.as_str(), "" | "prod"))
+            .then_some(self.o.environment.as_str());
+        let org = [
+            ("orgId", if own { None } else { Some(self.o.org.as_str()) }), // orgId first, like the py SDK
+            ("environment", env),
+        ];
         let present: Vec<_> = org
             .iter()
             .chain(q)
