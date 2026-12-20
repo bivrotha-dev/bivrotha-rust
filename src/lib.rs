@@ -1792,6 +1792,18 @@ impl Client {
     /// PUT /catalogs/items in chunks of 1000. `mode` "replace" over more than one chunk uses a replace
     /// session: nothing is deleted until commit; a failed chunk aborts it. Returns `{upserted[, deleted]}`.
     pub fn catalog_upsert(&self, items: &[Value], catalog: &str, mode: &str) -> Result<Value> {
+        self.catalog_upsert_with(items, catalog, mode, None)
+    }
+
+    /// `catalog_upsert` with the MK-44 `effects`: `profile_only` or `none` stores the items without
+    /// letting their changes start journeys (a history load); `all` or `None` sends nothing.
+    pub fn catalog_upsert_with(
+        &self,
+        items: &[Value],
+        catalog: &str,
+        mode: &str,
+        effects: Option<&str>,
+    ) -> Result<Value> {
         if items.is_empty() {
             return Ok(json!({"upserted": 0}));
         }
@@ -1813,6 +1825,9 @@ impl Client {
                 let mut body = json!({"catalog": catalog, "mode": mode, "items": chunk});
                 if let Some(r) = &rid {
                     body["replaceId"] = json!(r);
+                }
+                if let Some(e @ ("profile_only" | "none")) = effects {
+                    body["effects"] = json!(e);
                 }
                 let r = self
                     .send("PUT", &url, Some(&body), &uuid_v7())?
@@ -1848,6 +1863,76 @@ impl Client {
             }
             e
         })
+    }
+
+    /// POST /catalogs/items/import (RC-27): queues an import of a file. `options` (`url`, `catalog`,
+    /// `format`, `compression`, `mode`, `replaceId`, `maxRejects`, `effects`) are posted as given.
+    pub fn catalog_import(&self, options: &Value) -> Result<Value> {
+        Ok(self
+            .send(
+                "POST",
+                &self.mgmt("/catalogs/items/import", &[]),
+                Some(options),
+                &uuid_v7(),
+            )?
+            .unwrap_or(Value::Null))
+    }
+
+    /// DELETE /catalogs/items by `ids`, in chunks of 1000. `reason` "sold" (MK-44) logs each delete as a
+    /// sale, which starts the journeys whose entry is a sold change; the default "removed" starts none.
+    /// Returns `{catalog, deleted}`.
+    pub fn catalog_delete(
+        &self,
+        ids: &[String],
+        catalog: &str,
+        reason: Option<&str>,
+    ) -> Result<Value> {
+        let mut deleted = 0u64;
+        for chunk in ids.chunks(1000) {
+            let mut body = json!({"catalog": catalog, "ids": chunk});
+            if reason == Some("sold") {
+                body["reason"] = json!("sold");
+            }
+            let r = self
+                .send(
+                    "DELETE",
+                    &self.mgmt("/catalogs/items", &[]),
+                    Some(&body),
+                    &uuid_v7(),
+                )?
+                .unwrap_or(Value::Null);
+            deleted += r["deleted"].as_u64().unwrap_or(0);
+        }
+        Ok(json!({"catalog": catalog, "deleted": deleted}))
+    }
+
+    /// GET /catalogs/changes (MK-44): what the catalog log detected (created, price_dropped,
+    /// back_in_stock, sold, ...), oldest first. Page with `after` (the last `changeId` read); `nextAfter`
+    /// is set while more follow. Only the options given are sent; the answer is returned as it came.
+    pub fn catalog_changes(
+        &self,
+        catalog: Option<&str>,
+        kind: Option<&str>,
+        after: Option<u64>,
+        limit: Option<u64>,
+    ) -> Result<Value> {
+        let (after, limit) = (after.map(|n| n.to_string()), limit.map(|n| n.to_string()));
+        Ok(self
+            .send(
+                "GET",
+                &self.mgmt(
+                    "/catalogs/changes",
+                    &[
+                        ("catalog", catalog),
+                        ("kind", kind),
+                        ("after", after.as_deref()),
+                        ("limit", limit.as_deref()),
+                    ],
+                ),
+                None,
+                "",
+            )?
+            .unwrap_or(Value::Null))
     }
 }
 

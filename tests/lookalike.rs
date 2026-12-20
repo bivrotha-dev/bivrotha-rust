@@ -311,7 +311,22 @@ fn jobs_wait_fails_with_job_wait_timeout_while_running() {
 
 #[test]
 fn management_conformance() {
-    for c in section("management") {
+    // catalog: only the MK-44 cases (changes, effects); the rest of the section is node-only so far
+    let mk44 = |c: &Value| {
+        let n = c["name"].as_str().unwrap();
+        [
+            "changes ",
+            "upsert sends effects",
+            "upsert leaves effects",
+            "import posts effects",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p))
+    };
+    for c in section("management")
+        .into_iter()
+        .chain(section("catalog").into_iter().filter(mk44))
+    {
         let name = c["name"].as_str().unwrap();
         let ex = c["exchanges"].as_array().unwrap();
         let (url, seen) = serve_with(
@@ -389,6 +404,33 @@ fn management_conformance() {
             "recommend.bulk.download" => cl
                 .recommend_bulk_download(&key_of(call, "id"))
                 .map(Value::from),
+            "catalog.changes" => cl.catalog_changes(
+                call["catalog"].as_str(),
+                call["kind"].as_str(),
+                call["after"].as_u64(),
+                call["limit"].as_u64(),
+            ),
+            "catalog.upsert" => cl.catalog_upsert_with(
+                call["items"].as_array().unwrap(),
+                call["catalog"].as_str().unwrap_or("default"),
+                call["mode"].as_str().unwrap_or("upsert"),
+                call["effects"].as_str(),
+            ),
+            "catalog.import" => cl.catalog_import(&{
+                let mut o = call.clone();
+                o.as_object_mut().unwrap().remove("op");
+                o
+            }),
+            "catalog.delete" => cl.catalog_delete(
+                &call["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect::<Vec<_>>(),
+                call["catalog"].as_str().unwrap_or("default"),
+                call["reason"].as_str(),
+            ),
             // a missing client method fails the test, it is never skipped
             op => mgmt_ops::call(&cl, call)
                 .unwrap_or_else(|| panic!("{name}: no Rust client method for op {op}")),

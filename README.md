@@ -76,7 +76,7 @@ Jobs of long operations: `client.jobs().list(&[("status", "running")])`, `get(id
 
 Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_override`, `billing`
 (with `devLookups`), `install_vocabulary(Some("v1"), merge)`, `delete_events`, `refund`, `refunds`,
-`catalog_upsert`. `recommend` results carry `removed: [{id, reason}]`.
+`catalog_upsert`, `catalog_upsert_with` (effects), `catalog_import`, `catalog_delete` (reason), `catalog_changes`. `recommend` results carry `removed: [{id, reason}]`.
 
 Every other management operation is a client method named for the Node call in snake case, for example
 `dsr_export_link(id, &params)`, `log_drains_create(&params)`, `operator_access_approve(id, &Value::Null)`,
