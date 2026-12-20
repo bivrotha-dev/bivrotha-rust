@@ -1191,7 +1191,8 @@ impl Client {
         });
         let mut d = flags::evaluate(&flag, &ctx);
         if d.exposure && !subject.is_empty() {
-            self.expose(key, &d.variant, subject);
+            let epoch = flag.get("epoch").and_then(serde_json::Value::as_i64).unwrap_or(0);
+            self.expose(key, &d.variant, subject, epoch);
         }
         d.reason = if d.exposure { "evaluated" } else { "default" };
         d
@@ -1203,8 +1204,9 @@ impl Client {
             .variant
     }
 
-    fn expose(&self, key: &str, variant: &str, subject: &str) {
-        let k = format!("{key}\0{variant}\0{subject}");
+    /// AJ-83: the epoch is raised when an experiment on the flag starts or resumes; a new one sends again.
+    fn expose(&self, key: &str, variant: &str, subject: &str, epoch: i64) {
+        let k = format!("{key}\0{variant}\0{subject}\0{epoch}");
         {
             let mut seen = self.exposed.lock().unwrap();
             if seen.len() >= 50_000 {
