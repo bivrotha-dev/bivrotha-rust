@@ -6,6 +6,7 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- Every management operation of the shared conformance file as a client method (about 100: `dsr_*`, `rights_*`, `limits_*`, `log_drains_*`, `properties_*`, `property_groups_*`, `operator_access_*`, `connectors_*`, `interests_*`, `requests_*`, `members_*`, `recommend_bulk_*`, `profiles_export`, `profiles_at`, ...), generated from `sdk/go/gen/mgmt_ops.json` into `src/admin_gen.rs`; `recommend_bulk_download`, `aspect_with`, `install_vocabulary_pack`.
 - `Error::is_quota_exceeded()`, `meter()`, `scope()`, `limit()`, `used()`, `resets_at()` and `upgrade_url()`
   (OP-45): a 429 `quota_exceeded` is never retried, even when the body lacks `retryable:false`.
 - `jobs()` (management API): `list`, `get`, `cancel` and `wait` for long-running operations; `wait` fails with

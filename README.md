@@ -78,6 +78,14 @@ Also `aspects_all`, `aspect(key, depth)`, `aspect_domains`, `clear_aspect_overri
 (with `devLookups`), `install_vocabulary(Some("v1"), merge)`, `delete_events`, `refund`, `refunds`,
 `catalog_upsert`. `recommend` results carry `removed: [{id, reason}]`.
 
+Every other management operation is a client method named for the Node call in snake case, for example
+`dsr_export_link(id, &params)`, `log_drains_create(&params)`, `operator_access_approve(id, &Value::Null)`,
+`limits_get(&params)`. Path ids are arguments; `params` is a JSON object (`&Value::Null` for none) carrying the query
+fields or the JSON body (a list is comma-joined in a query); the result is the decoded JSON. `aspects_all_changes` and
+`profiles_export` return a `Pages` iterator over every page; `recommend_bulk_download(id)` returns the run's rows;
+`aspect_with(key, depth, types, min_weight)` and `install_vocabulary_pack(version, merge, pack)` take the graph and pack
+options. The methods are generated (`node ../go/gen/gen_mgmt.mjs`) from `../go/gen/mgmt_ops.json` into `src/admin_gen.rs`; do not edit it.
+
 Errors: `Error::Http { status, body, retry_after }` for API failures (`retry_after()` reads `Retry-After`; a 429
 `erase_rate_limited` on `revoke` with `erase` is returned at once, never retried); `code()`, `message()`, `fields()`,
 `request_id()`, `docs()` and `retryable()` read the API error shape; `is_plan_upgrade_required()`
