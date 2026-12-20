@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-fn edge(doc: String, up: Arc<AtomicBool>, seen: Arc<Mutex<Vec<String>>>) -> String {
+fn edge(doc: Arc<Mutex<String>>, up: Arc<AtomicBool>, seen: Arc<Mutex<Vec<String>>>) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -32,7 +32,7 @@ fn edge(doc: String, up: Arc<AtomicBool>, seen: Arc<Mutex<Vec<String>>>) -> Stri
             let (code, out) = if !up.load(Ordering::SeqCst) {
                 (503, "{}".to_string())
             } else if path == "/v1/flags" {
-                (200, doc.clone())
+                (200, doc.lock().unwrap().clone())
             } else if path == "/api/oauth/token" {
                 (200, r#"{"access_token":"jwt","expires_in":3600}"#.to_string())
             } else {
@@ -55,7 +55,7 @@ fn flags_revoke_offline_and_token_url() {
     let doc = serde_json::json!({"environment": "prod", "flags": v["flags"]}).to_string();
     let up = Arc::new(AtomicBool::new(true));
     let seen = Arc::new(Mutex::new(vec![]));
-    let base = edge(doc, up.clone(), seen.clone());
+    let base = edge(Arc::new(Mutex::new(doc)), up.clone(), seen.clone());
     let tmp = std::env::temp_dir().join(format!("bvr-{}", bivrotha::uuid_v7()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Client::new(Options {
@@ -86,4 +86,50 @@ fn flags_revoke_offline_and_token_url() {
     assert_eq!(c.flush_offline().unwrap(), 0);
     let o = RevokeOptions { purposes: vec!["analytics".into()], erase: true };
     assert_eq!(c.revoke("u1", &o).unwrap()["revoked"][0], "collection_stopped");
+}
+
+/// AJ-83: the epoch is part of the exposure memory's key: a raised epoch sends the exposure again.
+#[test]
+fn a_raised_epoch_sends_the_exposure_again_and_the_same_epoch_does_not() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let raw = std::fs::read_to_string(format!("{dir}/testdata/flags-v2-vectors.json"))
+        .or_else(|_| std::fs::read_to_string(format!("{dir}/../flags-v2-vectors.json")))
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let doc_at = |epoch: i64| {
+        let flags: Vec<serde_json::Value> = v["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let mut f = f.clone();
+                f["epoch"] = epoch.into();
+                f
+            })
+            .collect();
+        serde_json::json!({"environment": "prod", "flags": flags}).to_string()
+    };
+    let doc = Arc::new(Mutex::new(doc_at(0)));
+    let seen = Arc::new(Mutex::new(vec![]));
+    let base = edge(doc.clone(), Arc::new(AtomicBool::new(true)), seen.clone());
+    let c = Client::new(Options {
+        base_url: base.clone(), client_id: "i".into(), client_secret: "s".into(),
+        token_url: format!("{base}/api/oauth/token"), max_retries: 0, sleep: |_| {}, ..Default::default()
+    })
+    .unwrap();
+    c.set_consent(&["analytics", "personalization"]);
+    let exposures = || seen.lock().unwrap().iter().filter(|p| *p == "POST /v1/events").count();
+    let serve = || {
+        c.flag("checkout", "acct-42");
+        c.flag("checkout", "acct-42");
+    };
+    serve();
+    assert_eq!(exposures(), 1);
+    *doc.lock().unwrap() = doc_at(1);
+    c.refresh_flags().unwrap();
+    serve();
+    assert_eq!(exposures(), 2);
+    c.refresh_flags().unwrap();
+    serve();
+    assert_eq!(exposures(), 2);
 }
