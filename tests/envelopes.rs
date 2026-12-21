@@ -77,6 +77,17 @@ fn verify_checks_the_secret_tolerance_and_rotated_signatures() {
 }
 
 #[test]
+fn webhook_rotation_vectors() {
+    let s = section("webhookRotation");
+    let cases = s["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for c in cases {
+        let got = verify_webhook(c["secret"].as_str().unwrap(), c["body"].as_str().unwrap(), c["header"].as_str().unwrap(), 0, c["now"].as_i64().unwrap());
+        assert_eq!(got, c["expect"].as_bool().unwrap(), "{}", c["name"]);
+    }
+}
+
+#[test]
 fn shared_webhook_vectors() {
     let mut n = 0;
     for c in section("webhooks")["cases"].as_array().unwrap() {
