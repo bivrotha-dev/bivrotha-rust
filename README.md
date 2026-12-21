@@ -62,6 +62,8 @@ Trace context: set `Event::traceparent` (or `Options::traceparent` for a client 
 incoming `traceparent` header). Only valid W3C values (lower-case hex, non-zero ids, version not `ff`) are sent, as the
 event's top-level `traceparent`; an invalid one is dropped and the event still goes out. `valid_traceparent` checks one.
 
+Signed envelopes: `send_envelopes(ingest_url, &secret, &[envelope], None)` posts 1 to 100 envelopes (`serde_json::Value`) to a connector source (the `ingestUrl` of `POST /integrations`), signed with the source's secret, and returns one `EnvelopeResult` per envelope in request order (`lane` is `Some("anonymous")` when the consent lane did not profile a single envelope). A refused request is an `Error::Http` (`bad_signature`, `too_many`). `sign_webhook(secret, body, unix)` and `verify_webhook(secret, body, header, tolerance_secs, now)` are the `X-Bivrotha-Signature` helpers (`t=<unix>,v1=<hex hmac-sha256 of "<t>.<body>">`; constant-time compare).
+
 Management API (`/api/v1` on the host `token_url` points at; needs `client_id`/`client_secret`):
 
 ```rust,ignore
