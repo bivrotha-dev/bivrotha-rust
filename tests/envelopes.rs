@@ -98,7 +98,8 @@ fn shared_webhook_vectors() {
         let body = c["body"].as_str().unwrap();
         let header = sign_webhook(c["secret"].as_str().unwrap(), body, now + c["skew"].as_i64().unwrap_or(0));
         let valid = c["expect"]["error"] != "webhook_signature_invalid";
-        assert_eq!(verify_webhook("whsec_test", body, &header, 0, now), valid, "{}", c["name"]);
+        let seen = if c["tamper"] == true { format!("{body} ") } else { body.to_string() };
+        assert_eq!(verify_webhook("whsec_test", &seen, &header, 0, now), valid, "{}", c["name"]);
         n += 1;
     }
     assert!(n > 0);
