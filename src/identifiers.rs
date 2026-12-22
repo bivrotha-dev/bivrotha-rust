@@ -65,11 +65,10 @@ pub fn normalize_phone(raw: &str, default_calling_code: Option<&str>) -> Option<
     if s.starts_with('+') {
     } else if let Some(rest) = digits.strip_prefix("00") {
         digits = rest.to_string();
-    } else if let Some(cc) = default_calling_code.filter(|c| (1..=3).contains(&c.len()) && c.chars().all(|d| d.is_ascii_digit())) {
+    } else {
+        let cc = default_calling_code.filter(|c| (1..=3).contains(&c.len()) && c.chars().all(|d| d.is_ascii_digit()))?;
         let national = if cc == "1" { digits.as_str() } else { digits.strip_prefix('0').unwrap_or(&digits) };
         digits = format!("{cc}{national}");
-    } else {
-        return None;
     }
     let ok = (8..=15).contains(&digits.len()) && !digits.starts_with('0');
     ok.then(|| format!("+{digits}"))
@@ -104,7 +103,7 @@ fn scrub_text(s: &str) -> String {
             }
             // the host must end in `.` + 2 or more letters (backtrack over a trailing run of . and -)
             let dom = &s[i + 1..end];
-            let tld_ok = |d: &str| d.rfind('.').is_some_and(|p| p > 0 && d.len() - p - 1 >= 2 && d[p + 1..].bytes().all(|c| c.is_ascii_alphabetic()));
+            let tld_ok = |d: &str| d.rfind('.').is_some_and(|p| p > 0 && d.len() - p > 2 && d[p + 1..].bytes().all(|c| c.is_ascii_alphabetic()));
             let mut d = dom;
             while !d.is_empty() && !tld_ok(d) {
                 d = &d[..d.len() - 1];
