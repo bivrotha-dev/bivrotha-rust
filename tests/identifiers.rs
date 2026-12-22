@@ -17,7 +17,10 @@ fn identifier_conformance() {
             "normalizeEmail" => normalize_email(s("input").unwrap()).map(Value::from),
             "normalizePhone" => normalize_phone(s("input").unwrap(), code).map(Value::from),
             "hashIdentifier" => hash_identifier(s("kind").unwrap(), s("input").unwrap(), code).map(Value::from),
-            _ => Some(scrub_pii(&c["input"])),
+            _ => {
+                let list = |k: &str| -> Vec<&str> { c[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default() };
+                Some(scrub_pii(&c["input"], &list("allow"), &list("deny")))
+            }
         };
         assert_eq!(got.unwrap_or(Value::Null), c["expect"], "{}", c["name"]);
     }

@@ -2,9 +2,36 @@
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-const SENSITIVE: [&str; 10] = [
-    "password", "passwd", "secret", "token", "ssn", "cvv", "cvc", "cardnumber", "authorization", "apikey",
+// A key is secret by its whole segments (camelCase, `_`, `-`, `.`), never by a substring: `max_tokens`,
+// `token_count`, `tokenizer` and `passwordless_enabled` are not.
+const WORDS: [&str; 9] = ["password", "passwd", "pwd", "passphrase", "secret", "ssn", "cvv", "cvc", "authorization"];
+const JOINED: [&str; 14] = [
+    "apikey", "accesskey", "privatekey", "secretkey", "cardnumber", "cardnum", "accesstoken", "refreshtoken", "idtoken",
+    "authtoken", "apitoken", "bearertoken", "sessiontoken", "csrftoken",
 ];
+
+fn secret_key(key: &str) -> bool {
+    let mut seg: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev: Option<char> = None;
+    for c in key.chars() {
+        let breaks = !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()));
+        if breaks && !cur.is_empty() {
+            seg.push(std::mem::take(&mut cur).to_lowercase());
+        }
+        if c.is_ascii_alphanumeric() {
+            cur.push(c);
+        }
+        prev = Some(c);
+    }
+    if !cur.is_empty() {
+        seg.push(cur.to_lowercase());
+    }
+    seg == ["token"]
+        || seg.iter().enumerate().any(|(i, w)| {
+            WORDS.contains(&w.as_str()) || JOINED.contains(&w.as_str()) || (i > 0 && JOINED.contains(&format!("{}{}", seg[i - 1], w).as_str()))
+        })
+}
 
 /// Trimmed, lower-cased address; for gmail.com and googlemail.com also without dots and `+tag`. `None` when it is not an address.
 pub fn normalize_email(raw: &str) -> Option<String> {
@@ -96,17 +123,18 @@ fn scrub_text(s: &str) -> String {
     out
 }
 
-/// A copy with sensitive keys set to `"[redacted]"` and email addresses in text to `"[email]"`.
-pub fn scrub_pii(v: &Value) -> Value {
+/// A copy with secret keys set to `"[redacted]"` and email addresses in text to `"[email]"`. `allow` and `deny`
+/// are key names (any case, exact) that are never or always redacted; deny wins.
+pub fn scrub_pii(v: &Value, allow: &[&str], deny: &[&str]) -> Value {
+    let has = |l: &[&str], k: &str| l.iter().any(|x| x.eq_ignore_ascii_case(k));
     match v {
         Value::String(s) => Value::String(scrub_text(s)),
-        Value::Array(a) => Value::Array(a.iter().map(scrub_pii).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| scrub_pii(x, allow, deny)).collect()),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, v)| {
-                    let key = k.to_lowercase().replace(['_', '-'], "");
-                    let hit = SENSITIVE.iter().any(|w| key.contains(w));
-                    (k.clone(), if hit { Value::String("[redacted]".into()) } else { scrub_pii(v) })
+                .map(|(k, x)| {
+                    let hit = has(deny, k) || (!has(allow, k) && secret_key(k));
+                    (k.clone(), if hit { Value::String("[redacted]".into()) } else { scrub_pii(x, allow, deny) })
                 })
                 .collect::<Map<_, _>>(),
         ),
