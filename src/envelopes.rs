@@ -51,6 +51,91 @@ pub fn verify_webhook(secret: &str, body: &str, header: &str, tolerance_secs: u6
     })
 }
 
+/// A verified webhook: its type, the family that sends it, the delivery id and the parsed body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebhookEvent {
+    /// The event type, with a deprecated `segment_*` name already replaced by its successor.
+    pub event_type: String,
+    /// `data`, `management`, `alert`, `incident` or `journey`; `None` for a type this SDK version does not know.
+    pub family: Option<String>,
+    /// X-Bivrotha-Delivery, else the `id` of a management body.
+    pub delivery_id: Option<String>,
+    pub data: Value,
+}
+
+/// What [`construct_event`] needs besides the body. A zero `tolerance_secs` is 300; no `now_secs` is the clock.
+#[derive(Clone, Debug, Default)]
+pub struct ConstructOptions<'a> {
+    pub tolerance_secs: u64,
+    pub now_secs: Option<i64>,
+    /// The type, when the request carries no `X-Bivrotha-Event` header.
+    pub event: Option<&'a str>,
+    pub delivery_id: Option<&'a str>,
+    /// Refuse a type this SDK version does not know (`webhook_unknown_type`) instead of returning it with no family.
+    pub strict: bool,
+}
+
+fn refusal(status: u16, code: &str, message: &str) -> Error {
+    Error::Http { status, body: serde_json::json!({"error": code, "message": message}).to_string(), retry_after: None }
+}
+
+fn header<'a>(headers: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, v)| k.eq_ignore_ascii_case(name) && !v.is_empty()).map(|(_, v)| *v)
+}
+
+/// The type of a body that carries no X-Bivrotha-Event (journey sends, or a bare signature).
+fn type_of(data: &Value) -> Option<String> {
+    if let Some(t) = data.get("type").and_then(Value::as_str) {
+        return Some(t.to_string());
+    }
+    if data.get("source").and_then(Value::as_str) == Some("bivrotha") {
+        if let Some(st @ ("firing" | "resolved")) = data.get("status").and_then(Value::as_str) {
+            return Some(format!("alert.{st}"));
+        }
+    }
+    if data.get("name").and_then(Value::as_str) == Some("journey.send") {
+        let failed = data.get("attributes").and_then(Value::as_object).is_some_and(|a| a.contains_key("reason"));
+        return Some(if failed { "journey.message_failed" } else { "journey.message_sent" }.to_string());
+    }
+    match (data.get("kind").and_then(Value::as_str), data.get("change_id")) {
+        (Some(k), Some(_)) => Some(k.to_string()),
+        _ => None,
+    }
+}
+
+/// Verifies a webhook against its raw `body` and returns the typed event. `signature` is the
+/// `X-Bivrotha-Signature` value (empty: it is read from `headers`). Refuses with `webhook_signature_invalid`
+/// (401: bad or missing signature, or a timestamp outside the tolerance) or `webhook_payload_invalid` (400:
+/// the body is not JSON). The legacy `sha256=<hmac of body>` of status subscriptions is accepted. A type this
+/// SDK version does not know comes back with no family, so a type added later never breaks a receiver.
+pub fn construct_event(secret: &str, body: &str, signature: &str, headers: &[(&str, &str)], opts: &ConstructOptions<'_>) -> Result<WebhookEvent> {
+    let sig = if signature.is_empty() { header(headers, "x-bivrotha-signature").unwrap_or("") } else { signature };
+    let now = opts.now_secs.unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+    let ok = match sig.strip_prefix("sha256=") {
+        Some(hex) => hex.len() == 64 && hex.bytes().zip(mac_hex(secret, body).bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0,
+        None => verify_webhook(secret, body, sig, opts.tolerance_secs, now),
+    };
+    if !ok {
+        return Err(refusal(401, "webhook_signature_invalid", "webhook signature does not match the body, or its timestamp is outside the tolerance"));
+    }
+    let data: Value = serde_json::from_str(body).map_err(|_| refusal(400, "webhook_payload_invalid", "webhook body is not JSON"))?;
+    let named = header(headers, "x-bivrotha-event").map(str::to_string).or_else(|| opts.event.map(str::to_string)).or_else(|| type_of(&data));
+    let Some(named) = named else {
+        return Err(refusal(400, "webhook_unknown_type", "the webhook names no event type"));
+    };
+    let lookup = |t: &[(&str, &str)], k: &str| t.iter().find(|(a, _)| *a == k).map(|(_, b)| b.to_string());
+    let kind = lookup(crate::webhooks_gen::WEBHOOK_SUCCESSORS, &named).unwrap_or(named);
+    let family = lookup(crate::webhooks_gen::WEBHOOK_TYPES, &kind);
+    if family.is_none() && opts.strict {
+        return Err(refusal(400, "webhook_unknown_type", &format!("unknown webhook event type {kind}")));
+    }
+    let mut delivery = header(headers, "x-bivrotha-delivery").map(str::to_string).or_else(|| opts.delivery_id.map(str::to_string));
+    if delivery.is_none() && family.as_deref() == Some("management") {
+        delivery = data.get("id").and_then(Value::as_str).map(str::to_string);
+    }
+    Ok(WebhookEvent { event_type: kind, family, delivery_id: delivery, data })
+}
+
 /// What became of one envelope of a batch.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EnvelopeResult {

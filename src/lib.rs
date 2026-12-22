@@ -14,8 +14,11 @@ pub mod receipts;
 pub mod routes;
 pub mod sse;
 pub mod trace;
+mod webhooks_gen;
 pub use alias::{AliasBatchResult, AliasBatchRow, AliasPair};
-pub use envelopes::{send_envelopes, sign_webhook, verify_webhook, EnvelopeResult, MAX_ENVELOPE_BATCH};
+pub use envelopes::{
+    construct_event, send_envelopes, sign_webhook, verify_webhook, ConstructOptions, EnvelopeResult, WebhookEvent, MAX_ENVELOPE_BATCH,
+};
 pub use event_id::event_id_from;
 pub use flags::Decision;
 pub use receipts::{BatchDefaults, BatchResult, Receipt, Receipts, WaitOutcome, WaitedWrite};

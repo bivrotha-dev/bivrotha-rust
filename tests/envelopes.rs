@@ -1,5 +1,5 @@
 //! Signed envelopes (IN-P22): the signature vector, the webhook cases of the shared file, then the sender against a fake source.
-use bivrotha::{send_envelopes, sign_webhook, verify_webhook, EnvelopeResult, MAX_ENVELOPE_BATCH};
+use bivrotha::{construct_event, send_envelopes, ConstructOptions, sign_webhook, verify_webhook, EnvelopeResult, MAX_ENVELOPE_BATCH};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -166,4 +166,54 @@ fn signed_envelope_batch_conformance() {
             assert!(seen.lock().unwrap().is_empty(), "{name}");
         }
     }
+}
+
+#[test]
+fn construct_event_runs_every_shared_webhook_case() {
+    let cases = section("webhooks")["cases"].as_array().unwrap().clone();
+    assert!(cases.len() >= 17);
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let (secret, now) = (c["secret"].as_str().unwrap(), c["now"].as_i64().unwrap());
+        let body = c["body"].as_str().unwrap();
+        let signature = match c["signature"].as_str().unwrap() {
+            "v1" => sign_webhook(secret, body, now + c["skew"].as_i64().unwrap_or(0)),
+            "sha256" => legacy(secret, body),
+            "bad" => sign_webhook("another", body, now),
+            // a rotated secret: one v1 per secret, the right one second
+            "v1_overlap" => format!("{},v1={}", sign_webhook("another", body, now), sign_webhook(secret, body, now).split(",v1=").nth(1).unwrap()),
+            _ => String::new(),
+        };
+        let seen = if c["tamper"] == true { format!("{body} ") } else { body.to_string() };
+        let hs: Vec<(String, String)> = c["headers"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect();
+        let hs: Vec<(&str, &str)> = hs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let bare = c["bare"] == true;
+        let opts = ConstructOptions {
+            now_secs: Some(now),
+            strict: c["strict"] == true,
+            event: if bare { c["event"].as_str() } else { None },
+            ..Default::default()
+        };
+        let got = construct_event(secret, &seen, &signature, if bare { &[] } else { &hs }, &opts);
+        match c["expect"]["error"].as_str() {
+            Some(code) => {
+                let e = got.expect_err(name);
+                assert!(e.to_string().contains(code), "{name}: {e}");
+            }
+            None => {
+                let ev = got.expect(name);
+                assert_eq!(ev.event_type, c["expect"]["type"].as_str().unwrap(), "{name}");
+                assert_eq!(ev.family.as_deref(), c["expect"]["family"].as_str(), "{name}");
+                assert_eq!(ev.delivery_id.as_deref(), c["expect"]["deliveryId"].as_str(), "{name}");
+            }
+        }
+    }
+}
+
+/// The legacy `sha256=<hex hmac-sha256(secret, body)>` of a status subscription.
+fn legacy(secret: &str, body: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    m.update(body.as_bytes());
+    format!("sha256={}", m.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
