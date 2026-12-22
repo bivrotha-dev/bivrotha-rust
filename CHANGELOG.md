@@ -6,6 +6,7 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- Identifier helpers (shared vectors, `identifierHelpers`): `bivrotha::identifiers`: `normalize_email`, `normalize_phone`, `hash_identifier`, `scrub_pii`.
 - Signed envelopes (IN-P22): `send_envelopes(ingest_url, secret, &[Value], now)` posts 1 to 100 envelopes to a connector source, signed like a webhook (`X-Bivrotha-Signature: t=<unix>,v1=<hex hmac-sha256 of "<t>.<body>">`), and returns one `EnvelopeResult` per envelope in request order; a refused request is an `Error::Http` (`too_many` for an empty or oversized batch, without a request). `sign_webhook` and `verify_webhook` (constant-time, any `v1` of a rotated header, 300 s tolerance) are the signature helpers. New dependencies: `hmac` and `sha2`.
 - Management methods for the rest of the ops the shared conformance file names: region moves (`region_moves_plan`, `region_moves_cancel`), sandbox seed and clear, network agreement and reports, market licenses, ledger and statements, billing profile, portal, plan change, estimate and usage export, org get and update, `properties_promote`, interest settings and aspect coverage. `Options::environment` (`dev` or `staging`) now also picks the data space of management calls, sent as `?environment=` (OP-12).
 - Flag rules: the `known` and `unknown` condition operators (MK-20) match like `exists` and `not_exists`; the shared vectors pin them.

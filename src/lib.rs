@@ -10,6 +10,7 @@ pub mod alias;
 pub mod envelopes;
 pub mod event_id;
 pub mod flags;
+pub mod identifiers;
 pub mod receipts;
 pub mod routes;
 pub mod sse;
