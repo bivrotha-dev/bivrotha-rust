@@ -9,7 +9,6 @@ mod admin_gen;
 pub mod alias;
 pub mod envelopes;
 pub mod event_id;
-pub mod flags;
 pub mod identifiers;
 pub mod receipts;
 pub mod routes;
@@ -21,12 +20,11 @@ pub use envelopes::{
     construct_event, send_envelopes, sign_webhook, verify_webhook, ConstructOptions, EnvelopeResult, WebhookEvent, MAX_ENVELOPE_BATCH,
 };
 pub use event_id::event_id_from;
-pub use flags::Decision;
 pub use receipts::{BatchDefaults, BatchResult, Receipt, Receipts, WaitOutcome, WaitedWrite};
 pub use trace::{pick_traceparent, valid_traceparent};
 
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -121,9 +119,7 @@ pub struct Options {
     pub sleep: fn(Duration),
     /// Client-credentials endpoint; default [`DEFAULT_TOKEN_URL`].
     pub token_url: String,
-    /// How long the flag ruleset is cached before an ETag re-read (default 30 s).
-    pub flags_ttl: Duration,
-    /// Overrides the property environment in the flag document; also the data space of management
+    /// The data space of management
     /// calls (sent as `?environment=`, `prod` is not sent).
     pub environment: String,
     /// Keeps sends that fail transiently in an outbox file here, replayed in order.
@@ -147,7 +143,6 @@ impl Default for Options {
             timeout: Duration::from_secs(10),
             sleep: std::thread::sleep,
             token_url: DEFAULT_TOKEN_URL.into(),
-            flags_ttl: Duration::from_secs(30),
             environment: String::new(),
             offline_dir: None,
             org: String::new(),
@@ -479,17 +474,7 @@ pub struct Client {
     agent: ureq::Agent,
     jwt: Mutex<Option<(String, Instant)>>,
     consent: Mutex<Option<HashSet<String>>>, // None = unset = denied
-    flags: Mutex<Option<FlagCache>>,
-    exposed: Mutex<HashSet<String>>,
     outbox: Mutex<()>,
-}
-
-#[derive(Clone)]
-struct FlagCache {
-    flags: HashMap<String, Value>,
-    env: Option<String>,
-    etag: String,
-    at: Instant,
 }
 
 /// Options for [`Client::revoke`]: empty `purposes` means all; `erase` also deletes raw events.
@@ -696,8 +681,6 @@ impl Client {
             agent,
             jwt: Mutex::new(None),
             consent: Mutex::new(None),
-            flags: Mutex::new(None),
-            exposed: Mutex::new(HashSet::new()),
             outbox: Mutex::new(()),
         })
     }
@@ -1100,144 +1083,6 @@ impl Client {
             .and_then(|_| std::fs::rename(&tmp, &file))
             .map_err(|e| Error::Transport(e.to_string()))?;
         Ok(left.len())
-    }
-
-    /// Fetches the flag document now (conditional on the last ETag).
-    pub fn refresh_flags(&self) -> Result<()> {
-        let cur = self.flags.lock().unwrap().clone();
-        let mut req = self.authorize(self.agent.get(&format!(
-            "{}{}",
-            self.o.base_url,
-            routes::FLAGS
-        )))?;
-        if let Some(c) = cur.as_ref().filter(|c| !c.etag.is_empty()) {
-            req = req.set("if-none-match", &c.etag);
-        }
-        let res = match req.call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(status, r)) => {
-                return Err(Error::Http {
-                    status,
-                    body: r.into_string().unwrap_or_default(),
-                    retry_after: None,
-                })
-            }
-            Err(e) => return Err(Error::Transport(e.to_string())),
-        };
-        if res.status() == 304 {
-            if let Some(mut c) = cur {
-                c.at = Instant::now();
-                *self.flags.lock().unwrap() = Some(c);
-                return Ok(());
-            }
-        }
-        let etag = res.header("etag").unwrap_or("").to_string();
-        let raw = res
-            .into_string()
-            .map_err(|e| Error::Transport(e.to_string()))?;
-        let doc: Value = serde_json::from_str(&raw).map_err(|e| Error::Transport(e.to_string()))?;
-        let flags = doc["flags"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| Some((f["key"].as_str()?.to_string(), f.clone())))
-            .collect();
-        let env = doc["environment"].as_str().map(str::to_string);
-        *self.flags.lock().unwrap() = Some(FlagCache {
-            flags,
-            env,
-            etag,
-            at: Instant::now(),
-        });
-        Ok(())
-    }
-
-    /// Evaluates `key` locally for `subject` (the account id once known, so the variant is the
-    /// same on every device). Without the personalization purpose or for an unknown flag: the
-    /// fallback. One `$exposure` event is tracked per subject, flag and variant.
-    pub fn flag_decision(
-        &self,
-        key: &str,
-        subject: &str,
-        segments: &[&str],
-        traits: &Props,
-        fallback: &str,
-    ) -> Decision {
-        if !self.allowed("personalization") {
-            return Decision::miss(fallback, "no_consent");
-        }
-        let stale = self
-            .flags
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(true, |c| c.at.elapsed() >= self.o.flags_ttl);
-        if stale && self.refresh_flags().is_err() && self.flags.lock().unwrap().is_none() {
-            return Decision::miss(fallback, "unknown_flag");
-        }
-        let (flag, env) = {
-            let g = self.flags.lock().unwrap();
-            let c = g.as_ref().expect("loaded above");
-            (c.flags.get(key).cloned(), c.env.clone())
-        };
-        let Some(flag) = flag else {
-            return Decision::miss(fallback, "unknown_flag");
-        };
-        let env = if self.o.environment.is_empty() {
-            env
-        } else {
-            Some(self.o.environment.clone())
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let ctx = json!({
-            "subject": subject, "personalization": true, "segments": segments, "traits": traits,
-            "environment": env, "now": now,
-        });
-        let mut d = flags::evaluate(&flag, &ctx);
-        if d.exposure && !subject.is_empty() {
-            let epoch = flag.get("epoch").and_then(serde_json::Value::as_i64).unwrap_or(0);
-            self.expose(key, &d.variant, subject, epoch);
-        }
-        d.reason = if d.exposure { "evaluated" } else { "default" };
-        d
-    }
-
-    /// The variant key; see [`Client::flag_decision`].
-    pub fn flag(&self, key: &str, subject: &str) -> String {
-        self.flag_decision(key, subject, &[], &Props::new(), "control")
-            .variant
-    }
-
-    /// AJ-83: the epoch is raised when an experiment on the flag starts or resumes; a new one sends again.
-    fn expose(&self, key: &str, variant: &str, subject: &str, epoch: i64) {
-        let k = format!("{key}\0{variant}\0{subject}\0{epoch}");
-        {
-            let mut seen = self.exposed.lock().unwrap();
-            if seen.len() >= 50_000 {
-                seen.clear(); // bounded; readouts dedupe repeats
-            }
-            if !seen.insert(k) {
-                return;
-            }
-        }
-        let mut props = Props::new();
-        props.insert("flag".into(), json!(key));
-        props.insert("variant".into(), json!(variant));
-        let who = Subject {
-            anonymous_id: subject.into(),
-            ..Default::default()
-        };
-        // An exposure failure must never break the caller's request.
-        let _ = self.track(&Event {
-            name: "$exposure".into(),
-            props,
-            subject: who,
-            purpose: String::new(),
-            traceparent: String::new(),
-        });
     }
 
     pub fn features(&self, subject: &str, patterns: &[&str], purpose: &str) -> Result<Value> {

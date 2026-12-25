@@ -1,0 +1,71 @@
+//! Revoke, the offline outbox and the token URL against a tiny in-process edge.
+use bivrotha::{Client, Event, Options, RevokeOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn edge(up: Arc<AtomicBool>, seen: Arc<Mutex<Vec<String>>>) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h == "\r\n" || h.is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let parts: Vec<&str> = line.split(' ').collect();
+            let path = parts[1].to_string();
+            seen.lock().unwrap().push(format!("{} {}", parts[0], path));
+            let (code, out) = if !up.load(Ordering::SeqCst) {
+                (503, "{}".to_string())
+            } else if path == "/api/oauth/token" {
+                (200, r#"{"access_token":"jwt","expires_in":3600}"#.to_string())
+            } else {
+                (200, r#"{"revoked":["collection_stopped"]}"#.to_string())
+            };
+            let mut s = s;
+            let _ = write!(s, "HTTP/1.1 {code} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len());
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn revoke_offline_and_token_url() {
+    let up = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(vec![]));
+    let base = edge(up.clone(), seen.clone());
+    let tmp = std::env::temp_dir().join(format!("bvr-{}", bivrotha::uuid_v7()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let c = Client::new(Options {
+        base_url: base.clone(), client_id: "i".into(), client_secret: "s".into(),
+        token_url: format!("{base}/api/oauth/token"), offline_dir: Some(tmp.clone()), max_retries: 0,
+        sleep: |_| {}, ..Default::default()
+    })
+    .unwrap();
+    c.set_consent(&["analytics"]);
+    c.track(&Event { name: "warm".into(), ..Default::default() }).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], "POST /api/oauth/token");
+    up.store(false, Ordering::SeqCst);
+    assert!(c.track(&Event { name: "a".into(), ..Default::default() }).unwrap());
+    let outbox = std::fs::read_to_string(tmp.join("bivrotha-outbox.jsonl")).unwrap();
+    assert_eq!(outbox.lines().count(), 1);
+    up.store(true, Ordering::SeqCst);
+    c.track(&Event { name: "b".into(), ..Default::default() }).unwrap();
+    assert_eq!(c.flush_offline().unwrap(), 0);
+    let o = RevokeOptions { purposes: vec!["analytics".into()], erase: true };
+    assert_eq!(c.revoke("u1", &o).unwrap()["revoked"][0], "collection_stopped");
+}
