@@ -56,7 +56,7 @@ pub fn verify_webhook(secret: &str, body: &str, header: &str, tolerance_secs: u6
 pub struct WebhookEvent {
     /// The event type, with a deprecated `segment_*` name already replaced by its successor.
     pub event_type: String,
-    /// `data`, `management`, `alert`, `incident` or `journey`; `None` for a type this SDK version does not know.
+    /// `data`, `management`, `alert` or `incident`; `None` for a type this SDK version does not know.
     pub family: Option<String>,
     /// X-Bivrotha-Delivery, else the `id` of a management body.
     pub delivery_id: Option<String>,
@@ -83,7 +83,7 @@ fn header<'a>(headers: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
     headers.iter().find(|(k, v)| k.eq_ignore_ascii_case(name) && !v.is_empty()).map(|(_, v)| *v)
 }
 
-/// The type of a body that carries no X-Bivrotha-Event (journey sends, or a bare signature).
+/// The type of a body that carries no X-Bivrotha-Event.
 fn type_of(data: &Value) -> Option<String> {
     if let Some(t) = data.get("type").and_then(Value::as_str) {
         return Some(t.to_string());
@@ -92,10 +92,6 @@ fn type_of(data: &Value) -> Option<String> {
         if let Some(st @ ("firing" | "resolved")) = data.get("status").and_then(Value::as_str) {
             return Some(format!("alert.{st}"));
         }
-    }
-    if data.get("name").and_then(Value::as_str) == Some("journey.send") {
-        let failed = data.get("attributes").and_then(Value::as_object).is_some_and(|a| a.contains_key("reason"));
-        return Some(if failed { "journey.message_failed" } else { "journey.message_sent" }.to_string());
     }
     match (data.get("kind").and_then(Value::as_str), data.get("change_id")) {
         (Some(k), Some(_)) => Some(k.to_string()),
