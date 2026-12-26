@@ -15,7 +15,7 @@ use bivrotha::{Client, Event, Options, Subject};
 use serde_json::json;
 
 let c = Client::new(Options {
-    base_url: "https://edge.bivrotha.com".into(),
+    base_url: "https://edge.bivrotha.com".into(), // optional: "" or ..Default::default() means this
     api_key: std::env::var("BV_SECRET").unwrap(),
     property_id: std::env::var("BV_PROPERTY").unwrap(),
     ..Default::default()

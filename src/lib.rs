@@ -1866,6 +1866,16 @@ mod env_tests {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn edge_url_is_optional() {
+        let c = super::Client::new(super::Options {
+            api_key: "bvk_x".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(c.o.base_url, super::env_default("EDGE_URL").unwrap_or(super::DEFAULT_EDGE_URL.into()));
+    }
+
+    #[test]
     fn rfc3339_shape() {
         let t = super::now_rfc3339();
         assert_eq!(t.len(), 24, "{t}");
