@@ -1354,7 +1354,7 @@ impl Client {
 
     /// Mints a visitor token (PRO-6) for the anonymous visitor this server served; their browser
     /// sends it as `X-Bivrotha-Visitor` to read or change only that visitor's profile. Returns
-    /// `{token, header, subject, expiresAt}`. `ttl_seconds`: 60 to 2592000 (None = 24h).
+    /// `{token, header, subject, expiresAt}`. `ttl_seconds`: 60 to 2592000 (None = 1h).
     pub fn visitor_token(&self, subject: &str, ttl_seconds: Option<u32>) -> Result<Value> {
         let mut body = json!({ "subject": subject });
         if let Some(t) = ttl_seconds {
