@@ -4,10 +4,8 @@ Server-side Rust client for Bivrotha: consent-gated events, identify with contac
 
 ## Install
 
-Not on crates.io yet:
-
 ```sh
-cargo add bivrotha --git https://github.com/bivrotha-dev/bivrotha-rust
+cargo add bivrotha
 ```
 
 ## Usage
