@@ -65,8 +65,6 @@ pub fn call(cl: &Client, c: &Value) -> Option<bivrotha::Result<Value>> {
         "eventSensitiveTerms.get" => cl.event_sensitive_terms_get(&rest(c, &[])),
         "sensitivity.checkBatch" => cl.sensitivity_check_batch(&rest(c, &[])),
         "catalogSensitivity.get" => cl.catalog_sensitivity_get(&rest(c, &[])),
-        "support.report" => cl.support_report(&rest(c, &[])),
-        "support.get" => cl.support_get(s(c, "id"), &rest(c, &["id"])),
         "requests.deprecated" => cl.requests_deprecated(&rest(c, &[])),
         "billing.sla" => cl.billing_sla(&rest(c, &[])),
         "billing.claimSla" => cl.billing_claim_sla(&rest(c, &[])),

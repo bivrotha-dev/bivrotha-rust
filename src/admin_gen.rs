@@ -218,16 +218,6 @@ impl Client {
         self.mgmt_call("GET", "/catalogs/sensitivity", &[], params, &MgmtOpt { body: Body::None, ..NONE })
     }
 
-    /// POST /support/tickets; the decoded JSON.
-    pub fn support_report(&self, params: &Value) -> Result<Value> {
-        self.mgmt_call("POST", "/support/tickets", &[], params, &MgmtOpt { body: Body::Rest, ..NONE })
-    }
-
-    /// GET /support/tickets/{…}; the decoded JSON.
-    pub fn support_get(&self, id: &str, params: &Value) -> Result<Value> {
-        self.mgmt_call("GET", "/support/tickets/{}", &[id], params, &MgmtOpt { body: Body::None, ..NONE })
-    }
-
     /// GET /requests; the decoded JSON.
     pub fn requests_deprecated(&self, params: &Value) -> Result<Value> {
         self.mgmt_call("GET", "/requests", &[], params, &MgmtOpt { body: Body::None, fixed: &[("deprecated", "1")], ..NONE })
