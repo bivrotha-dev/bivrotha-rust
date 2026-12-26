@@ -1872,7 +1872,10 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(c.o.base_url, super::env_default("EDGE_URL").unwrap_or(super::DEFAULT_EDGE_URL.into()));
+        assert_eq!(
+            c.o.base_url,
+            super::env_default("EDGE_URL").unwrap_or(super::DEFAULT_EDGE_URL.into())
+        );
     }
 
     #[test]
